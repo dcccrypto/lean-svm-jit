@@ -5,16 +5,17 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  speed:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        ref: [draft/runtime-logs]
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
+          ref: draft/recorded-exchange
       - run: |
-          cd crates/lean-svm-jit; cargo check --no-default-features 2>&1 | tail -2
-          cargo test --release --no-fail-fast > /tmp/o 2>&1 || true; grep -E "^test .* (ok|FAILED)$|^error" /tmp/o | sort; grep -A12 "^warning" /tmp/o | head -30
+          grep -m1 "model name" /proc/cpuinfo; cd crates/lean-svm-jit
+          cargo test --release --test devnet_replay -- --nocapture --test-threads 1 2>&1 | grep -E "^test|transactions|litesvm|error"
+          cargo test --release --test devnet_replay -- --nocapture --test-threads 1 speed 2>&1 | grep -E "litesvm"
