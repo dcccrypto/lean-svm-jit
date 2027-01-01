@@ -31,33 +31,36 @@ def w3 (a : ByteArray) : Bool :=
   rd .b4 a 21133 != 0 && rd .b1 a 205 != 1 && decide (amt a + rentMin ≤ lam a) &&
   decide (amt a + sent a < 2 ^ 64) && decide (lam a < amt a + sent a + rentMin)
 
-def invariantB (a : ByteArray) : Bool :=
-  decide ((rd .b8 a 160).toNat + amt a < 2 ^ 64) && decide ((rd .b8 a 80).toNat + lam a < 2 ^ 64) &&
-  (rd .b1 a 205 != 1 || decide ((rd .b8 a 160).toNat ≤ (rd .b8 a 80).toNat)) &&
-  (rd .b4 a 21133 == 0 || rd .b1 a 205 == 1)
+def brokenClauses (a : ByteArray) : List String :=
+  (if decide ((rd .b8 a 160).toNat + amt a < 2 ^ 64) then [] else ["i1"]) ++
+  (if decide ((rd .b8 a 80).toNat + lam a < 2 ^ 64) then [] else ["i2"]) ++
+  (if rd .b1 a 205 != 1 || decide ((rd .b8 a 160).toNat ≤ (rd .b8 a 80).toNat) then [] else ["i3"]) ++
+  (if rd .b4 a 21133 == 0 || rd .b1 a 205 == 1 then [] else ["i4"])
 
-def one (name way : String) (hyp : ByteArray → Bool) (broken : ByteArray → ByteArray → Bool)
+def one (name way clause : String) (hyp : ByteArray → Bool) (broken : ByteArray → ByteArray → Bool)
     (say : ByteArray → ByteArray → String) : IO Unit := do
   let a ← find name
   match transferCheckedSpec a with
   | .ok r d =>
-    unless r == 0 && unsignedLiveDst a && hyp a && broken a d && !invariantB a do
+    unless r == 0 && unsignedLiveDst a && hyp a && broken a d && brokenClauses a == [clause] do
       throw (IO.userError s!"{name}: not as expected")
-    IO.println s!"{name}: G({way}); {say a d}"
+    IO.println s!"{name}: G({way}); {clause}; {say a d}"
   | _ => throw (IO.userError s!"{name}: not as expected")
 
 def main : IO Unit := do
   let p ← find "plain"
   match transferCheckedSpec p with
   | .ok _ _ =>
-    unless invariantB p do throw (IO.userError "plain: not as expected")
+    unless brokenClauses p == [] do throw (IO.userError "plain: not as expected")
     IO.println "plain: G0"
   | _ => throw (IO.userError "plain: not as expected")
-  one "dst_wraps" "w1" w1 (fun a d => decide (amt d < amt a))
+  one "dst_wraps" "w1" "i1" w1 (fun a d => decide (amt d < amt a))
     (fun a d => s!"{amt a} -> {amt d}")
-  one "native_dst_lamports_wrap" "w2" w2 (fun a d => decide (lam d < lam a))
+  one "native_dst_lamports_wrap" "w2" "i2" w2 (fun a d => decide (lam d < lam a))
     (fun a d => s!"{lam a} -> {lam d}")
-  one "native_dst_backed" "w3" w3 (fun _ d => !decide (amt d + rentMin ≤ lam d))
+  one "native_uncovered_src" "w2" "i3" w2 (fun a d => decide (lam d < lam a))
+    (fun a d => s!"{lam a} -> {lam d}")
+  one "native_dst_backed" "w3" "i4" w3 (fun _ d => !decide (amt d + rentMin ≤ lam d))
     (fun a d => s!"{decide (amt a + rentMin ≤ lam a)} -> {decide (amt d + rentMin ≤ lam d)}")
 
 #eval main

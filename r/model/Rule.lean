@@ -4,7 +4,7 @@ import Bytes.TransferCheckedFacts
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.TransferChecked
 open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead byteArrayReadU32 byteArrayReadU64 byteArrayReadPubkey
   splTokenProgId splToken2022ProgId systemProgId incineratorId IsLiveSplAccount IsLiveSplMint MultisigShaped
-  Authorizes TokenKept TokenAccountRule TokenProgramRule)
+  Authorizes TokenKept TokenAccountRule TokenProgramRule Chain)
 
 namespace Bytes.Rule
 
@@ -424,6 +424,71 @@ theorem token_rule_on_mainnet_of_invariant (sys : SyscallHandler) (m : GuestMem)
   | other pc =>
     rw [h] at hE
     cases hE
+
+theorem acctOrEmpty_some {ch : Chain} {k : Pubkey} {a : ChainAcct} (h : ch.accts k = some a) :
+    ch.acctOrEmpty k = a := by
+  first
+    | (unfold LeanSVM.Verify.Chain.acctOrEmpty; rw [h])
+    | simp [LeanSVM.Verify.Chain.acctOrEmpty, h]
+
+theorem acctOrEmpty_none_data {ch : Chain} {k : Pubkey} (h : ch.accts k = none) :
+    (ch.acctOrEmpty k).data = ByteArray.empty := by
+  first
+    | (unfold LeanSVM.Verify.Chain.acctOrEmpty; rw [h])
+    | simp [LeanSVM.Verify.Chain.acctOrEmpty, h]
+
+theorem rule_absent (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey) (a : ChainAcct)
+    (h : a.data = ByteArray.empty) : TokenProgramRule look rentMin signers a none := by
+  refine ⟨fun live => ?_, fun mint => ?_, fun _ b hb _ => by cases hb⟩
+  · obtain ⟨_, hsz, _⟩ := live
+    rw [h] at hsz
+    first
+      | exact absurd hsz (by decide)
+      | exact absurd hsz (by simp)
+  · obtain ⟨_, hsz, _⟩ := mint
+    rw [h] at hsz
+    first
+      | exact absurd hsz (by decide)
+      | exact absurd hsz (by simp)
+
+theorem token_rule_all_accounts (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64)
+    (stk : ByteArray) (fp : Nat) (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
+    (L : Layout m inp) (F : Frame m stk x10 fp) (hc : (153 : Int) ≤ c.toInt) (G : Guard inp)
+    (ch ch' : Chain) (rentMin : Nat) (signers : List Pubkey) (kS kD : Pubkey) (aS aD : ChainAcct)
+    (hcS : ch.accts kS = some aS) (hcD : ch.accts kD = some aD)
+    (hAS : At inp 48 80 96 aS) (hAD : At inp 20976 21008 21024 aD)
+    (signed : rd .b1 inp 31441 ≠ 0 → pk inp 31448 ∈ signers)
+    (authOwner : (ch.acctOrEmpty (pk inp 31448)).owner = pk inp 31480)
+    (authSize : (ch.acctOrEmpty (pk inp 31448)).data.size = (rd .b8 inp 31520).toNat)
+    (I : Invariant inp aD) :
+    ∃ prog o, load elf = .ok prog ∧ prog.entryPc = 225 ∧
+      Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 c #[] m) o ∧
+      view o = transferCheckedSpec inp ∧
+      ((∃ code custom, view o = .err code custom) ∨
+        (∃ d, view o = .ok 0 d ∧ ∀ bS bD, At d 48 80 96 bS → At d 20976 21008 21024 bD →
+          ch'.accts kS = some bS → ch'.accts kD = some bD →
+          (∀ k, k ≠ kS → k ≠ kD → ch'.accts k = ch.accts k) →
+          ∀ k, TokenProgramRule ch.acctOrEmpty rentMin signers (ch.acctOrEmpty k) (ch'.accts k))) := by
+  obtain ⟨p, o, hp, he, hr, hv, h⟩ :=
+    token_rule_on_mainnet_of_invariant sys m inp c stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 L F hc G
+      ch.acctOrEmpty rentMin signers aS aD hAS hAD signed authOwner authSize I
+  refine ⟨p, o, hp, he, hr, hv, ?_⟩
+  rcases h with h | ⟨d, hd, h⟩
+  · exact .inl h
+  · refine .inr ⟨d, hd, fun bS bD hBS hBD hS' hD' frame k => ?_⟩
+    obtain ⟨rS, rD⟩ := h bS bD hBS hBD
+    by_cases e1 : k = kS
+    · rw [e1, acctOrEmpty_some hcS, hS']
+      exact rS
+    · by_cases e2 : k = kD
+      · rw [e2, acctOrEmpty_some hcD, hD']
+        exact rD
+      · rw [frame k e1 e2]
+        cases hk : ch.accts k with
+        | some a =>
+          rw [acctOrEmpty_some hk]
+          exact LeanSVM.Verify.TokenProgramRule.same_data rfl (Nat.le_refl _) rfl
+        | none => exact rule_absent _ _ _ _ (acctOrEmpty_none_data hk)
 
 theorem t_f_m (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64)
     (stk : ByteArray) (fp : Nat) (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)

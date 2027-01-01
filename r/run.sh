@@ -62,6 +62,7 @@ if [ "${1:-}" != "--no-model" ]; then
   echo "== 7"
   (cd model && lake env lean Ax.lean) > build/axioms2.txt
   python3 tool/axioms.py build/axioms2.txt Bytes.Rule.token_rule_on_mainnet Bytes.Rule.token_rule_on_mainnet_of_invariant \
+    Bytes.Rule.token_rule_all_accounts \
     Bytes.Rule.t_f_m Bytes.Rule.token_rule_of_spec Bytes.Rule.t_f_s \
     Bytes.Rule.hyps_of_invariant Bytes.TransferChecked.spec_ends
   echo "--"
@@ -70,6 +71,10 @@ if [ "${1:-}" != "--no-model" ]; then
   echo "== 8"
   (cd lean && bash ../tool/mutants.sh specs)
   (cd model && bash ../tool/mutants.sh rule)
+fi
+
+
+if [ "${1:-}" != "--no-model" ]; then
   echo "== done"
 else
   echo "== done"

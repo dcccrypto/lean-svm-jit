@@ -56,6 +56,7 @@ hand ={
 "signer355_t22":dict (auth_data =ms (1 ,1 ,1 ),auth_owner =TOKEN22 ),
 "native_dst_backed":dict (ntag_d =[1 ,0 ,0 ,0 ],lam_d =2039285 ),
 "native_dst_lamports_wrap":dict (ntag_s =[1 ,0 ,0 ,0 ],ntag_d =[1 ,0 ,0 ,0 ],lam_s =5000 ,amt_s =3000 ,lam_d =M64 -99 ),
+"native_uncovered_src":dict (ntag_s =[1 ,0 ,0 ,0 ],ntag_d =[1 ,0 ,0 ,0 ],lam_s =100 ,lam_d =M64 -199 ),
 "auth_len_13":dict (auth_data =bytes (13 )),"ix_longer":dict (ix_tail =b"\x07\x07\x07"),
 }
 
