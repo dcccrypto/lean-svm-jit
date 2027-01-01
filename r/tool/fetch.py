@@ -23,6 +23,9 @@ def main ():
         assert pd [:4 ]==bytes ([3 ,0 ,0 ,0 ]),"not a programdata account"
         authority =b58enc (pd [13 :45 ])if pd [12 ]==1 else None 
         print (f"upgradeable loader; deployed in slot {int .from_bytes (pd [4 :12 ],'little')}; upgrade authority {authority }")
+        if authority is not None :
+            print ("The program has an upgrade authority: somebody can replace it. This was written for a program that nobody can change.")
+            sys .exit (2 )
         data =pd [45 :]
     else :
         print (f"owner {owner }")

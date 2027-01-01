@@ -138,15 +138,15 @@ theorem withAuth_pass {Q : UInt64 → ByteArray → Prop} (inp : ByteArray) (k :
   exact OkImp.ite (OkImp.ite (OkImp.ite OkImp.err OkImp.err) (OkImp.ite hk OkImp.err)) (OkImp.ite OkImp.err hk)
 
 def Fin (inp d : ByteArray) : Prop :=
-  ∃ d0, (d0 = inp ∨ d0 = delegateUsed inp) ∧ (d = d0 ∨ d = moved inp d0)
+  ∃ d0, (d0 = inp ∨ d0 = delegateUsed inp) ∧ ((amount inp = 0 ∧ d = d0) ∨ (amount inp ≠ 0 ∧ d = moved inp d0))
 
 abbrev QF (inp : ByteArray) : UInt64 → ByteArray → Prop := fun r d => r = 0 ∧ Fin inp d
 
 theorem finish_fin (inp d0 : ByteArray) (h0 : d0 = inp ∨ d0 = delegateUsed inp) :
     OkImp (QF inp) (finish inp d0) := by
   unfold finish
-  exact OkImp.ite (OkImp.ite (OkImp.ok (Q := QF inp) ⟨rfl, d0, h0, .inl rfl⟩) OkImp.err)
-    (OkImp.ok (Q := QF inp) ⟨rfl, d0, h0, .inr rfl⟩)
+  exact OkImp.ite' (fun hz => OkImp.ite (OkImp.ok (Q := QF inp) ⟨rfl, d0, h0, .inl ⟨hz, rfl⟩⟩) OkImp.err)
+    (fun hnz => OkImp.ok (Q := QF inp) ⟨rfl, d0, h0, .inr ⟨hnz, rfl⟩⟩)
 
 theorem fin_of_ok {inp : ByteArray} {r : UInt64} {d : ByteArray} (h : transferCheckedSpec inp = .ok r d) :
     r = 0 ∧ Fin inp d := by
@@ -163,7 +163,7 @@ structure Facts (inp d : ByteArray) : Prop where
   get : ∀ j, (j < 80 ∨ 88 ≤ j) → (j < 160 ∨ 169 ≤ j) → (j < 217 ∨ 225 ≤ j) → (j < 21008 ∨ 21016 ≤ j) →
     (j < 21088 ∨ 21096 ≤ j) → d.get! j = inp.get! j
   shape :
-    (rd .b8 d 21088 = rd .b8 inp 21088 ∧ rd .b8 d 21008 = rd .b8 inp 21008) ∨
+    (amount inp = 0 ∧ rd .b8 d 21088 = rd .b8 inp 21088 ∧ rd .b8 d 21008 = rd .b8 inp 21008) ∨
     (rd .b8 d 21088 = rd .b8 inp 21088 + amount inp ∧ rd .b8 d 21008 = rd .b8 inp 21008 ∧ rd .b1 inp 205 ≠ 1) ∨
     (rd .b8 d 21088 = rd .b8 inp 21088 + amount inp ∧ rd .b8 d 21008 = rd .b8 inp 21008 + amount inp ∧
       rd .b1 inp 205 = 1)
@@ -184,10 +184,10 @@ theorem facts_of_fin {inp d : ByteArray} (hs : 21096 ≤ inp.size) (h : Fin inp 
   have b205 : rd .b1 d0 205 = rd .b1 inp 205 := by
     show (d0.get! 205).toUInt64 = (inp.get! 205).toUInt64
     rw [g0 205 (by omega) (by omega)]
-  rcases hd with hd | hd
+  rcases hd with ⟨hz, hd⟩ | ⟨_, hd⟩
   · rw [hd]
     exact ⟨fun j _ b c _ _ => g0 j (by omega) (by omega),
-      .inl ⟨w0 21088 (by omega) (by omega), w0 21008 (by omega) (by omega)⟩⟩
+      .inl ⟨hz, w0 21088 (by omega) (by omega), w0 21008 (by omega) (by omega)⟩⟩
   · rw [hd]
     have hm := moved_amount inp d0 (by rw [s0]; exact hs)
     have hl := moved_lam inp d0 (by rw [s0]; exact hs)
@@ -232,5 +232,37 @@ theorem auth_of_ok {inp : ByteArray} {r : UInt64} {d : ByteArray} (h : transferC
     · rw [if_neg hk] at h
       exact ⟨.inl (Classical.byContradiction hk), withAuth_fact inp _ h⟩
   exact (spec_tail inp (OkImp.ite' hd (fun _ => ho))).imp r d h
+
+inductive Ends : Res → Prop
+  | ok (r : UInt64) (d : ByteArray) : Ends (.ok r d)
+  | err (c k : UInt64) : Ends (.err c k)
+
+theorem Ends.ite {p : Prop} {_ : Decidable p} {x y : Res} (hx : Ends x) (hy : Ends y) :
+    Ends (if p then x else y) := by
+  split
+  · exact hx
+  · exact hy
+
+theorem spec_ends (inp : ByteArray) : Ends (transferCheckedSpec inp) := by
+  have hf : ∀ d0, Ends (finish inp d0) := by
+    intro d0
+    unfold finish
+    exact Ends.ite (Ends.ite (Ends.ok _ _) (Ends.err _ _)) (Ends.ok _ _)
+  have hw : ∀ k, Ends k → Ends (withAuthority inp k) := by
+    intro k hk
+    unfold withAuthority
+    exact Ends.ite (Ends.ite (Ends.ite (Ends.err _ _) (Ends.err _ _)) (Ends.ite hk (Ends.err _ _)))
+      (Ends.ite (Ends.err _ _) hk)
+  have hd : Ends (delegatePath inp) := by
+    unfold delegatePath delegateSpend
+    exact hw _ (Ends.ite (Ends.err _ _) (hf _))
+  have ho : Ends (ownerPath inp) := by
+    unfold ownerPath
+    exact Ends.ite (Ends.err _ _) (hw _ (hf _))
+  unfold transferCheckedSpec
+  iterate 9 (apply Ends.ite (Ends.err _ _))
+  apply Ends.ite (Ends.ite (Ends.err _ _) (Ends.err _ _))
+  apply Ends.ite (Ends.err _ _)
+  exact Ends.ite hd ho
 
 end Bytes.TransferChecked

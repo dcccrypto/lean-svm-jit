@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")"
 PIN=8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697
 for t in python3 git lake; do
@@ -14,11 +15,17 @@ echo "== 1"
 if [ "${OFFLINE:-}" = 1 ]; then
   echo "copy used (offline)"
   cp data/token.so build/token.so
-elif python3 tool/fetch.py TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA build/token.so "${RPC_URL:-https://api.mainnet-beta.solana.com}"; then
-  echo "read"
 else
-  echo "copy used"
-  cp data/token.so build/token.so
+  rc=0
+  python3 tool/fetch.py TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA build/token.so "${RPC_URL:-https://api.mainnet-beta.solana.com}" || rc=$?
+  if [ $rc = 0 ]; then
+    echo "read"
+  elif [ $rc = 2 ]; then
+    exit 1
+  else
+    echo "copy used"
+    cp data/token.so build/token.so
+  fi
 fi
 GOT=$(python3 -c "import hashlib,sys;print(hashlib.sha256(open('build/token.so','rb').read()).hexdigest())")
 if [ "$GOT" != "$PIN" ]; then
@@ -49,15 +56,18 @@ python3 tool/make_cases.py build/token.so lean/cases2.txt 300 checked
 if [ "${1:-}" != "--no-model" ]; then
   echo "== 6"
   build model Model model.log
-  (cd model && lake env lean DiffTest.lean && lake env lean DiffTest2.lean)
+  (cd model && lake env lean DiffTest.lean && lake env lean DiffTest2.lean) | tee build/diff.txt
+  python3 tool/reasons.py build/diff.txt model/DIFFERENCES.md
 
   echo "== 7"
   (cd model && lake env lean Ax.lean) > build/axioms2.txt
-  python3 tool/axioms.py build/axioms2.txt Bytes.Rule.token_rule_on_mainnet Bytes.Rule.token_rule_of_spec
+  python3 tool/axioms.py build/axioms2.txt Bytes.Rule.token_rule_on_mainnet Bytes.Rule.t_f_m \
+    Bytes.Rule.token_rule_of_spec Bytes.Rule.t_f_s Bytes.TransferChecked.spec_ends
   echo "--"
   (cd lean && lake env lean Test3.lean)
 
   echo "== 8"
-  (cd lean && bash ../tool/mutants.sh)
+  (cd lean && bash ../tool/mutants.sh specs)
+  (cd model && bash ../tool/mutants.sh rule)
 fi
 echo "== done"

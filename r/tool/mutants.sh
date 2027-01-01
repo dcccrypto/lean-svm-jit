@@ -11,6 +11,7 @@ run() {
     if lake env lean M.lean > M.out 2>&1; then echo "$f M$n: ACCEPTED"; bad=1; else echo "$f M$n: rejected ($(grep -c error M.out) errors)"; fi
   done
 }
+if [ "${1:-specs}" = specs ]; then
 run Bytes/TransferSpec.lean <<'LIST'
 s/else if rd .b1 inp 204 = 2 then .err 0 17/else if rd .b1 inp 204 = 2 then .err 0 16/
 s/let d2 := writeBytesLE d1 10664 .b8 (rd .b8 d1 10664 + amount inp)/let d2 := writeBytesLE d1 10664 .b8 (rd .b8 d1 10664 + amount inp + 1)/
@@ -24,4 +25,14 @@ s/else if key inp 10520 ≠ key inp 96 then .err 0 3/else if key inp 10528 ≠ k
 s/def decimals (inp : ByteArray) : UInt64 := rd .b1 inp ((pad inp).toNat + 41793)/def decimals (inp : ByteArray) : UInt64 := rd .b1 inp ((pad inp).toNat + 41794)/
 s/if rd .b8 inp 217 < amount inp then .err 0 1 else finish inp (delegateUsed inp)/if rd .b8 inp 217 < amount inp then .err 0 1 else finish inp inp/
 LIST
+else
+run Rule.lean <<'LIST'
+s/(∃ d, view o = .ok 0 d ∧/(∃ d, view o = .ok 1 d ∧/
+s/(noWrap : (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 64)/(noWrap : (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 65)/
+s/(lamNoWrap : rd .b1 inp 205 = 1 → (rd .b8 inp 21008).toNat + (amount inp).toNat < 2 ^ 64)/(lamNoWrap : rd .b1 inp 205 = 1 → (rd .b8 inp 21008).toNat + (amount inp).toNat < 2 ^ 65)/
+s/(nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = 0)/(nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = amount inp)/
+s/(wrap : 2 ^ 64 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)/(wrap : 2 ^ 63 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)/
+s/  owner : ¬ Authorizes look signers a.splOwner/  owner : True/
+LIST
+fi
 exit $bad

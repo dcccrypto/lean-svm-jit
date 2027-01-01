@@ -44,7 +44,8 @@ def why (inp : ByteArray) : Array String := Id.run do
   let mut w : Array String := #[]
   if rd .b8 inp 10664 + amt < amt then w := w.push "r1"
   if (rd .b4 inp 205 != 0) != (rd .b4 inp 10709 != 0) then w := w.push "r2"
-  if rd .b1 inp 205 == 1 && (rd .b8 inp 80 < amt || rd .b8 inp 10584 + amt < amt) then w := w.push "r3"
+  if rd .b1 inp 205 == 1 && rd .b8 inp 80 < amt then w := w.push "r3"
+  if rd .b1 inp 205 == 1 && rd .b8 inp 10584 + amt < amt then w := w.push "r10"
   if (rd .b1 inp 205 == 1) != (rd .b4 inp 205 != 0) then w := w.push "r4"
   if (rd .b1 inp 168 == 1) != (rd .b4 inp 168 == 1) then w := w.push "r5"
   if key inp 48 != TOKEN || key inp 10552 != TOKEN then w := w.push "r6"

@@ -3,8 +3,8 @@ import Bytes.TransferCheckedFacts
 
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.TransferChecked
 open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead byteArrayReadU32 byteArrayReadU64 byteArrayReadPubkey
-  splTokenProgId splToken2022ProgId IsLiveSplAccount IsLiveSplMint MultisigShaped Authorizes TokenKept
-  TokenAccountRule TokenProgramRule)
+  splTokenProgId splToken2022ProgId systemProgId incineratorId IsLiveSplAccount IsLiveSplMint MultisigShaped
+  Authorizes TokenKept TokenAccountRule TokenProgramRule)
 
 namespace Bytes.Rule
 
@@ -85,6 +85,14 @@ theorem add_toNat (x y : UInt64) (h : x.toNat + y.toNat < 2 ^ 64) : (x + y).toNa
 theorem add_le (x y : UInt64) (h : x.toNat + y.toNat < 2 ^ 64) : x.toNat ≤ (x + y).toNat := by
   rw [add_toNat x y h]; omega
 
+theorem add_wraps (x y : UInt64) (h : 2 ^ 64 ≤ x.toNat + y.toNat) : (x + y).toNat < x.toNat := by
+  have hx : x.toNat < 2 ^ 64 := UInt64.toNat_lt x
+  have hy : y.toNat < 2 ^ 64 := UInt64.toNat_lt y
+  rw [UInt64.toNat_add]
+  first
+    | omega
+    | (rw [Nat.mod_eq_sub_mod h, Nat.mod_eq_of_lt (by omega)]; omega)
+
 structure At (b : ByteArray) (ownerOff lamOff dataOff : Nat) (a : ChainAcct) : Prop where
   owner : a.owner = pk b ownerOff
   lamports : a.lamports = rd .b8 b lamOff
@@ -128,13 +136,13 @@ theorem kept_dst {inp d : ByteArray} (F : Facts inp d) {aD bD : ChainAcct}
   obtain ⟨ho, _, hst⟩ := live
   have hamt : aD.splAmount.toNat ≤ bD.splAmount.toNat := by
     rw [eA, eB]
-    rcases F.shape with ⟨h1, _⟩ | ⟨h1, _, _⟩ | ⟨h1, _, _⟩
+    rcases F.shape with ⟨_, h1, _⟩ | ⟨h1, _, _⟩ | ⟨h1, _, _⟩
     · rw [h1]; exact Nat.le_refl _
     · rw [h1]; exact add_le _ _ noWrap
     · rw [h1]; exact add_le _ _ noWrap
   have hlam : aD.lamports.toNat ≤ bD.lamports.toNat := by
     rw [lA, lB]
-    rcases F.shape with ⟨_, h2⟩ | ⟨_, h2, _⟩ | ⟨_, h2, h3⟩
+    rcases F.shape with ⟨_, _, h2⟩ | ⟨_, h2, _⟩ | ⟨_, h2, h3⟩
     · rw [h2]; exact Nat.le_refl _
     · rw [h2]; exact Nat.le_refl _
     · rw [h2]; exact add_le _ _ (lamNoWrap h3)
@@ -143,7 +151,7 @@ theorem kept_dst {inp d : ByteArray} (F : Facts inp d) {aD bD : ChainAcct}
     intro hn hb
     rw [eA, lA] at hb
     rw [eB, lB]
-    rcases F.shape with ⟨h1, h2⟩ | ⟨h1, h2, h3⟩ | ⟨h1, h2, h3⟩
+    rcases F.shape with ⟨_, h1, h2⟩ | ⟨h1, h2, h3⟩ | ⟨h1, h2, h3⟩
     · rw [h1, h2]; exact hb
     · have hz : (amount inp).toNat = 0 := by rw [nat hn h3]; rfl
       rw [h1, h2, add_toNat _ _ noWrap]; omega
@@ -236,6 +244,96 @@ theorem token_rule_of_spec {inp d : ByteArray} {r : UInt64} (hs : 21096 ≤ inp.
     rule_src (auth_of_ok ok) hAS hBS.size look rentMin signers signed authOwner authSize,
     rule_dst (facts_of_fin hs (fin_of_ok ok).2) hAD hBD look rentMin signers noWrap lamNoWrap nat⟩
 
+structure Un (look : Pubkey → ChainAcct) (signers : List Pubkey) (a : ChainAcct) : Prop where
+  owner : ¬ Authorizes look signers a.splOwner
+  delegate : a.splDelegateOpt = 0 ∨ ¬ Authorizes look signers a.splDelegate
+  close : a.splCloseAuthOpt = 0 ∨ ¬ Authorizes look signers a.splCloseAuth
+  notSystem : a.splOwner ≠ systemProgId
+  notIncinerator : a.splOwner ≠ incineratorId
+
+theorem kept_of_unsigned {look : Pubkey → ChainAcct} {rentMin : Nat} {signers : List Pubkey} {a b : ChainAcct}
+    (live : IsLiveSplAccount a) (u : Un look signers a)
+    (rule : TokenProgramRule look rentMin signers a (some b)) : TokenKept look rentMin signers a b := by
+  have hr : TokenAccountRule look rentMin signers a (some b) := rule.account live
+  unfold TokenAccountRule at hr
+  rcases hr with ⟨b', hb, k⟩ | h | ⟨h1, h2⟩ | ⟨h1, h2⟩ | h | h
+  · injection hb with hb
+    subst hb
+    exact k
+  · exact absurd h u.owner
+  · rcases u.delegate with z | z
+    · exact absurd z h1
+    · exact absurd h2 z
+  · rcases u.close with z | z
+    · exact absurd z h1
+    · exact absurd h2 z
+  · exact absurd h u.notSystem
+  · exact absurd h u.notIncinerator
+
+inductive Bk (inp : ByteArray) (rentMin : Nat) (aD : ChainAcct) : Prop
+  | w1 (notNative : aD.splIsNative = 0)
+      (wrap : 2 ^ 64 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)
+  | w2 (srcNative : rd .b1 inp 205 = 1)
+      (wrap : 2 ^ 64 ≤ (rd .b8 inp 21008).toNat + (amount inp).toNat)
+  | w3 (native : aD.splIsNative ≠ 0) (srcNot : rd .b1 inp 205 ≠ 1)
+      (backed : (rd .b8 inp 21088).toNat + rentMin ≤ (rd .b8 inp 21008).toNat)
+      (noWrap : (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 64)
+      (over : (rd .b8 inp 21008).toNat < (rd .b8 inp 21088).toNat + (amount inp).toNat + rentMin)
+
+theorem r_f {inp d : ByteArray} (F : Facts inp d) {aD bD : ChainAcct}
+    (hA : At inp 20976 21008 21024 aD) (hB : At d 20976 21008 21024 bD)
+    (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey)
+    (live : IsLiveSplAccount aD) (u : Un look signers aD) (br : Bk inp rentMin aD) :
+    ¬ TokenProgramRule look rentMin signers aD (some bD) := by
+  intro rule
+  have k := kept_of_unsigned live u rule
+  have eA : aD.splAmount = rd .b8 inp 21088 := hA.r64 64 (by omega)
+  have eB : bD.splAmount = rd .b8 d 21088 := hB.r64 64 (by omega)
+  have lA : aD.lamports = rd .b8 inp 21008 := hA.lamports
+  have lB : bD.lamports = rd .b8 d 21008 := hB.lamports
+  have hx : (rd .b8 inp 21088).toNat < 2 ^ 64 := UInt64.toNat_lt _
+  have hy : (rd .b8 inp 21008).toNat < 2 ^ 64 := UInt64.toNat_lt _
+  cases br with
+  | w1 notNative wrap =>
+    have hlt : (rd .b8 d 21088).toNat < (rd .b8 inp 21088).toNat := by
+      rcases F.shape with ⟨hz, _, _⟩ | ⟨h1, _, _⟩ | ⟨h1, _, _⟩
+      · have h0 : (amount inp).toNat = 0 := by rw [hz]; rfl
+        omega
+      · rw [h1]; exact add_wraps _ _ wrap
+      · rw [h1]; exact add_wraps _ _ wrap
+    rcases k.amount with h | ⟨h, _⟩
+    · rw [eA, eB] at h
+      omega
+    · exact h notNative
+  | w2 srcNative wrap =>
+    have hl := k.lamports
+    rw [lA, lB] at hl
+    rcases F.shape with ⟨hz, _, _⟩ | ⟨_, _, h3⟩ | ⟨_, h2, _⟩
+    · have h0 : (amount inp).toNat = 0 := by rw [hz]; rfl
+      omega
+    · exact h3 srcNative
+    · rw [h2] at hl
+      have hw := add_wraps _ _ wrap
+      omega
+  | w3 native srcNot backed noWrap over =>
+    have hb := k.backed native (by rw [eA, lA]; exact backed)
+    rw [eB, lB] at hb
+    rcases F.shape with ⟨hz, h1, h2⟩ | ⟨h1, h2, _⟩ | ⟨_, _, h3⟩
+    · have h0 : (amount inp).toNat = 0 := by rw [hz]; rfl
+      rw [h1, h2] at hb
+      omega
+    · rw [h1, h2, add_toNat _ _ noWrap] at hb
+      omega
+    · exact srcNot h3
+
+theorem t_f_s {inp d : ByteArray} {r : UInt64} (hs : 21096 ≤ inp.size)
+    (ok : transferCheckedSpec inp = .ok r d)
+    (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey) (aD bD : ChainAcct)
+    (hAD : At inp 20976 21008 21024 aD) (hBD : At d 20976 21008 21024 bD)
+    (live : IsLiveSplAccount aD) (u : Un look signers aD) (br : Bk inp rentMin aD) :
+    ¬ TokenProgramRule look rentMin signers aD (some bD) :=
+  r_f (facts_of_fin hs (fin_of_ok ok).2) hAD hBD look rentMin signers live u br
+
 theorem token_rule_on_mainnet (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64)
     (stk : ByteArray) (fp : Nat) (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
     (L : Layout m inp) (F : Frame m stk x10 fp) (hc : (153 : Int) ≤ c.toInt) (G : Guard inp)
@@ -247,16 +345,45 @@ theorem token_rule_on_mainnet (sys : SyscallHandler) (m : GuestMem) (inp : ByteA
     (noWrap : (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 64)
     (lamNoWrap : rd .b1 inp 205 = 1 → (rd .b8 inp 21008).toNat + (amount inp).toNat < 2 ^ 64)
     (nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = 0) :
-    ∃ prog o, load elf = .ok prog ∧
+    ∃ prog o, load elf = .ok prog ∧ prog.entryPc = 225 ∧
       Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 c #[] m) o ∧
-      ∀ r d, view o = .ok r d → r = 0 ∧ ∀ bS bD, At d 48 80 96 bS → At d 20976 21008 21024 bD →
-        TokenProgramRule look rentMin signers aS (some bS) ∧ TokenProgramRule look rentMin signers aD (some bD) := by
-  obtain ⟨p, o, hp, _, hr, hv⟩ := transfer_checked_on_mainnet sys m inp c stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 L F hc G
+      view o = transferCheckedSpec inp ∧
+      ((∃ code custom, view o = .err code custom) ∨
+        (∃ d, view o = .ok 0 d ∧ ∀ bS bD, At d 48 80 96 bS → At d 20976 21008 21024 bD →
+          TokenProgramRule look rentMin signers aS (some bS) ∧
+          TokenProgramRule look rentMin signers aD (some bD))) := by
+  obtain ⟨p, o, hp, he, hr, hv⟩ := transfer_checked_on_mainnet sys m inp c stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 L F hc G
   have hs : 21096 ≤ inp.size := by have := G.hsz; omega
-  refine ⟨p, o, hp, hr, fun r d h => ?_⟩
+  refine ⟨p, o, hp, he, hr, hv, ?_⟩
+  have hE := spec_ends inp
+  rw [hv]
+  cases h : transferCheckedSpec inp with
+  | ok r d =>
+    have hr0 : r = 0 := (fin_of_ok h).1
+    subst hr0
+    exact .inr ⟨d, rfl, fun bS bD hBS hBD =>
+      (token_rule_of_spec hs h look rentMin signers aS bS aD bD hAS hBS hAD hBD signed authOwner authSize noWrap
+        lamNoWrap nat).2⟩
+  | err code custom => exact .inl ⟨code, custom, rfl⟩
+  | other pc =>
+    rw [h] at hE
+    cases hE
+
+theorem t_f_m (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64)
+    (stk : ByteArray) (fp : Nat) (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
+    (L : Layout m inp) (F : Frame m stk x10 fp) (hc : (153 : Int) ≤ c.toInt) (G : Guard inp)
+    (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey) (aD : ChainAcct)
+    (hAD : At inp 20976 21008 21024 aD)
+    (live : IsLiveSplAccount aD) (u : Un look signers aD) (br : Bk inp rentMin aD) :
+    ∃ prog o, load elf = .ok prog ∧ prog.entryPc = 225 ∧
+      Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 c #[] m) o ∧
+      view o = transferCheckedSpec inp ∧
+      ∀ r d, view o = .ok r d → ∀ bD, At d 20976 21008 21024 bD →
+        ¬ TokenProgramRule look rentMin signers aD (some bD) := by
+  obtain ⟨p, o, hp, he, hr, hv⟩ := transfer_checked_on_mainnet sys m inp c stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 L F hc G
+  have hs : 21096 ≤ inp.size := by have := G.hsz; omega
+  refine ⟨p, o, hp, he, hr, hv, fun r d h bD hBD => ?_⟩
   rw [hv] at h
-  exact ⟨(fin_of_ok h).1, fun bS bD hBS hBD =>
-    (token_rule_of_spec hs h look rentMin signers aS bS aD bD hAS hBS hAD hBD signed authOwner authSize noWrap
-      lamNoWrap nat).2⟩
+  exact t_f_s hs h look rentMin signers aD bD hAD hBD live u br
 
 end Bytes.Rule
