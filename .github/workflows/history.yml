@@ -1,0 +1,22 @@
+name: History
+on:
+  push:
+    branches: [replay-history]
+permissions:
+  contents: read
+jobs:
+  at:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [3fadd19, 4f82827, 1c93dc1, 7483e1c, 1f08aa9, db72d6b, 974befc, 8706856, d684639, d5773ab, 468adde, 1e990a4, 52dcf9d, 15ff460, 37fe0f9, ec0f91e, e74f1df, e23d041, e5f3547]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          cp crates/lean-svm-jit/tests/devnet_replay.rs crates/lean-svm-jit/tests/fixtures/percolator_devnet.bin.gz /tmp/
+          git checkout -q ${{ matrix.rev }}
+          mkdir -p crates/lean-svm-jit/tests/fixtures; cp /tmp/devnet_replay.rs crates/lean-svm-jit/tests/; cp /tmp/percolator_devnet.bin.gz crates/lean-svm-jit/tests/fixtures/
+          cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-fail-fast -- --nocapture 2>&1 | tee /tmp/out.txt | tail -60; grep -q "^test result" /tmp/out.txt
