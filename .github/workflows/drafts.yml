@@ -1,0 +1,20 @@
+name: Drafts
+on:
+  push:
+    branches: [draft-checks]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [3fadd19c66da1c635b949f6ded6639f69e94f50d, draft/recorded-exchange, draft/runtime-logs]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: |
+          cd crates/lean-svm-jit; cargo check --no-default-features 2>&1 | tail -2
+          cargo test --release --no-fail-fast > /tmp/o 2>&1; grep -E "^test .* (ok|FAILED)$|^error" /tmp/o | sort; grep -A12 "^warning" /tmp/o | head -30
