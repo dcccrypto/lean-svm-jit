@@ -17,9 +17,9 @@ jobs:
       - uses: actions/checkout@v4
         with: { ref: draft/recorded-exchange, path: t }
       - run: |
-          grep -m1 "model name" /proc/cpuinfo; cd t
+          grep -m1 "model name" /proc/cpuinfo; cd t; set +e
           export CARGO_TARGET_DIR=$PWD/../target
-          t() { (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9; b=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $b ../../../run-$1); }
+          t() { (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9 || true; b=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $b ../../../run-$1); }
           t main
           git apply ../p/p/p-stack.patch; t stack
           git apply ../p/p/p-recent.patch; t recent
