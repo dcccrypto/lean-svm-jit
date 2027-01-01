@@ -7,15 +7,6 @@ namespace Bytes.Transfer
 
 set_option maxRecDepth 65536
 
-def key (b : ByteArray) (off : Nat) : UInt64 × UInt64 × UInt64 × UInt64 :=
-  (rd .b8 b off, rd .b8 b (off + 8), rd .b8 b (off + 16), rd .b8 b (off + 24))
-
-def TOKEN : UInt64 × UInt64 × UInt64 × UInt64 :=
-  (0x93a165d7e1f6dd06, 0xac79ebce46e1cbd9, 0x91375b5fed85b41c, 0xa900ff7e85f58c3a)
-
-def TOKEN22 : UInt64 × UInt64 × UInt64 × UInt64 :=
-  (0xde8f75eee1f6dd06, 0xdacd6ce4bc5d4218, 0x270db9834dfc1ab6, 0xfc8ba1d828f9bdfe)
-
 def pad (inp : ByteArray) : UInt64 := (rd .b8 inp 21096 + 7) &&& 0xfffffffffffffff8
 
 def amount (inp : ByteArray) : UInt64 := rd .b8 inp ((pad inp).toNat + 31361)

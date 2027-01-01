@@ -465,7 +465,6 @@ theorem store_stack {m : GuestMem} {inp stk : ByteArray} {x10 : UInt64} {fp : Na
   unfold GuestMem.store
   simp only [ho]
   rw [if_pos hw', hd']
-  first | rfl | (cases m; rfl)
 
 theorem load_slot {m : GuestMem} {inp stk : ByteArray} {x10 : UInt64} {fp : Nat} (L : Layout m inp)
     (F : Frame m stk x10 fp) (k : Nat) (v : UInt64) (hk : 8 ≤ k ∧ k ≤ 4096) (d : ByteArray) :
