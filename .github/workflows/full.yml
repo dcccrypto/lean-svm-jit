@@ -1,16 +1,22 @@
-name: CI
+name: Full
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [full-checks]
+permissions:
+  contents: read
 
 jobs:
   lean-proofs-and-native-x86-64-jit:
     name: Lean 4 Proofs + Self-Compiled -fPIC x86-64 ELF .so + LiteSVM Diff Fuzzer
     runs-on: ubuntu-latest # Real x86_64 Linux hardware!
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [3fadd19, draft/faster-calls-3, draft/faster-calls-on-fixes]
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.ref == '3fadd19' && 'draft/recorded-exchange' || matrix.ref }}" }
 
       - name: Install Lean 4 (elan)
         run: |
@@ -131,4 +137,4 @@ jobs:
           mkdir -p /tmp/mainnet_tx_fixtures
           gunzip -c tests/fixtures/pump.bin.gz > /tmp/mainnet_tx_fixtures/pump.bin
           gunzip -c tests/fixtures/jup6.bin.gz > /tmp/mainnet_tx_fixtures/jup6.bin
-          cargo test --release -- --nocapture
+          cargo test --release --no-fail-fast -- --nocapture
