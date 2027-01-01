@@ -3,13 +3,15 @@ on: { push: { branches: [runs-b], paths: [epoch-t] } }
 permissions: { contents: read }
 jobs:
   suite:
-    strategy: { fail-fast: false, matrix: { v: [a, b] } }
+    strategy: { fail-fast: false, matrix: { v: [a, b], set: [own, new] } }
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - run: |
           git clone -q https://github.com/aeyakovenko/lean-svm-jit repo && git -C repo checkout -q 3fadd19
+      - if: matrix.set == 'new'
+        run: cp manifest.toml repo/crates/lean-svm-jit/Cargo.toml && cp manifest.lock repo/crates/lean-svm-jit/Cargo.lock
       - if: matrix.v == 'b'
         env: { CHANGE: "${{ secrets.CHANGE }}" }
         run: echo "$CHANGE" | base64 -d | gunzip > /tmp/c && git -C repo apply /tmp/c
@@ -20,4 +22,4 @@ jobs:
           cd ../../..; tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "suite-${{ matrix.v }}", path: res.cms, retention-days: 14 }
+        with: { name: "suite-${{ matrix.v }}-${{ matrix.set }}", path: res.cms, retention-days: 14 }
