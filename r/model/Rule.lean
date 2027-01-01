@@ -369,6 +369,62 @@ theorem token_rule_on_mainnet (sys : SyscallHandler) (m : GuestMem) (inp : ByteA
     rw [h] at hE
     cases hE
 
+structure Invariant (inp : ByteArray) (aD : ChainAcct) : Prop where
+  amounts : (rd .b8 inp 160).toNat + (rd .b8 inp 21088).toNat < 2 ^ 64
+  lamports : (rd .b8 inp 80).toNat + (rd .b8 inp 21008).toNat < 2 ^ 64
+  covered : rd .b1 inp 205 = 1 → (rd .b8 inp 160).toNat ≤ (rd .b8 inp 80).toNat
+  tags : aD.splIsNative ≠ 0 → rd .b1 inp 205 = 1
+
+theorem hyps_of_invariant {inp d : ByteArray} {r : UInt64} (ok : transferCheckedSpec inp = .ok r d)
+    {aD : ChainAcct} (I : Invariant inp aD) :
+    (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 64 ∧
+    (rd .b1 inp 205 = 1 → (rd .b8 inp 21008).toNat + (amount inp).toNat < 2 ^ 64) ∧
+    (aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = 0) := by
+  have hf := funds_of_ok ok
+  have hle : (amount inp).toNat ≤ (rd .b8 inp 160).toNat := by
+    apply Nat.le_of_not_lt
+    intro h'
+    exact hf (UInt64.lt_iff_toNat_lt.mpr h')
+  have h1 := I.amounts
+  have h2 := I.lamports
+  refine ⟨by omega, fun hn => ?_, fun hn h3 => absurd (I.tags hn) h3⟩
+  have h3 := I.covered hn
+  omega
+
+theorem token_rule_on_mainnet_of_invariant (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64)
+    (stk : ByteArray) (fp : Nat) (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
+    (L : Layout m inp) (F : Frame m stk x10 fp) (hc : (153 : Int) ≤ c.toInt) (G : Guard inp)
+    (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey) (aS aD : ChainAcct)
+    (hAS : At inp 48 80 96 aS) (hAD : At inp 20976 21008 21024 aD)
+    (signed : rd .b1 inp 31441 ≠ 0 → pk inp 31448 ∈ signers)
+    (authOwner : (look (pk inp 31448)).owner = pk inp 31480)
+    (authSize : (look (pk inp 31448)).data.size = (rd .b8 inp 31520).toNat)
+    (I : Invariant inp aD) :
+    ∃ prog o, load elf = .ok prog ∧ prog.entryPc = 225 ∧
+      Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 c #[] m) o ∧
+      view o = transferCheckedSpec inp ∧
+      ((∃ code custom, view o = .err code custom) ∨
+        (∃ d, view o = .ok 0 d ∧ ∀ bS bD, At d 48 80 96 bS → At d 20976 21008 21024 bD →
+          TokenProgramRule look rentMin signers aS (some bS) ∧
+          TokenProgramRule look rentMin signers aD (some bD))) := by
+  obtain ⟨p, o, hp, he, hr, hv⟩ := transfer_checked_on_mainnet sys m inp c stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 L F hc G
+  have hs : 21096 ≤ inp.size := by have := G.hsz; omega
+  refine ⟨p, o, hp, he, hr, hv, ?_⟩
+  have hE := spec_ends inp
+  rw [hv]
+  cases h : transferCheckedSpec inp with
+  | ok r d =>
+    obtain ⟨noWrap, lamNoWrap, nat⟩ := hyps_of_invariant h I
+    have hr0 : r = 0 := (fin_of_ok h).1
+    subst hr0
+    exact .inr ⟨d, rfl, fun bS bD hBS hBD =>
+      (token_rule_of_spec hs h look rentMin signers aS bS aD bD hAS hBS hAD hBD signed authOwner authSize noWrap
+        lamNoWrap nat).2⟩
+  | err code custom => exact .inl ⟨code, custom, rfl⟩
+  | other pc =>
+    rw [h] at hE
+    cases hE
+
 theorem t_f_m (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64)
     (stk : ByteArray) (fp : Nat) (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
     (L : Layout m inp) (F : Frame m stk x10 fp) (hc : (153 : Int) ≤ c.toInt) (G : Guard inp)

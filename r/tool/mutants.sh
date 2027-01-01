@@ -33,6 +33,7 @@ s/(lamNoWrap : rd .b1 inp 205 = 1 → (rd .b8 inp 21008).toNat + (amount inp).to
 s/(nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = 0)/(nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = amount inp)/
 s/(wrap : 2 ^ 64 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)/(wrap : 2 ^ 63 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)/
 s/  owner : ¬ Authorizes look signers a.splOwner/  owner : True/
+s/  covered : rd .b1 inp 205 = 1 → (rd .b8 inp 160).toNat ≤ (rd .b8 inp 80).toNat/  covered : True/
 LIST
 fi
 exit $bad

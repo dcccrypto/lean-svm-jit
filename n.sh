@@ -2,7 +2,7 @@
 bad=0
 expect_fail() { # name, command...
   n=$1; shift
-  if "$@" > n.out 2>&1; then echo "$n: PASSED (must fail)"; bad=1; else echo "$n: fails as it must: $(grep -m1 -o 'uncaught exception.*\|NOT ACCEPTED.*\|error:.*' n.out | cut -c1-160)"; fi
+  if "$@" > n.out 2>&1; then echo "$n: PASSED (must fail)"; bad=1; else echo "$n: fails as it must: $(grep -m1 -o 'uncaught exception.*\|NOT ACCEPTED.*\|NO ROW FOR.*\|error:.*' n.out | cut -c1-160)"; fi
 }
 expect_pass() { n=$1; shift; if "$@" > n.out 2>&1; then echo "$n: passes"; else echo "$n: FAILS (must pass): $(grep -m1 -o 'uncaught exception.*\|error:.*' n.out | cut -c1-160)"; bad=1; fi; }
 cp lean/cases.txt c.bak && cp lean/cases2.txt c2.bak && cp build/token.so t.bak || { echo "no full run before"; exit 1; }

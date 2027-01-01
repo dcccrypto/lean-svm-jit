@@ -31,17 +31,28 @@ def w3 (a : ByteArray) : Bool :=
   rd .b4 a 21133 != 0 && rd .b1 a 205 != 1 && decide (amt a + rentMin ≤ lam a) &&
   decide (amt a + sent a < 2 ^ 64) && decide (lam a < amt a + sent a + rentMin)
 
+def invariantB (a : ByteArray) : Bool :=
+  decide ((rd .b8 a 160).toNat + amt a < 2 ^ 64) && decide ((rd .b8 a 80).toNat + lam a < 2 ^ 64) &&
+  (rd .b1 a 205 != 1 || decide ((rd .b8 a 160).toNat ≤ (rd .b8 a 80).toNat)) &&
+  (rd .b4 a 21133 == 0 || rd .b1 a 205 == 1)
+
 def one (name way : String) (hyp : ByteArray → Bool) (broken : ByteArray → ByteArray → Bool)
     (say : ByteArray → ByteArray → String) : IO Unit := do
   let a ← find name
   match transferCheckedSpec a with
   | .ok r d =>
-    unless r == 0 && unsignedLiveDst a && hyp a && broken a d do
+    unless r == 0 && unsignedLiveDst a && hyp a && broken a d && !invariantB a do
       throw (IO.userError s!"{name}: not as expected")
     IO.println s!"{name}: G({way}); {say a d}"
   | _ => throw (IO.userError s!"{name}: not as expected")
 
 def main : IO Unit := do
+  let p ← find "plain"
+  match transferCheckedSpec p with
+  | .ok _ _ =>
+    unless invariantB p do throw (IO.userError "plain: not as expected")
+    IO.println "plain: G0"
+  | _ => throw (IO.userError "plain: not as expected")
   one "dst_wraps" "w1" w1 (fun a d => decide (amt d < amt a))
     (fun a d => s!"{amt a} -> {amt d}")
   one "native_dst_lamports_wrap" "w2" w2 (fun a d => decide (lam d < lam a))

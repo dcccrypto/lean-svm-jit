@@ -233,6 +233,16 @@ theorem auth_of_ok {inp : ByteArray} {r : UInt64} {d : ByteArray} (h : transferC
       exact ⟨.inl (Classical.byContradiction hk), withAuth_fact inp _ h⟩
   exact (spec_tail inp (OkImp.ite' hd (fun _ => ho))).imp r d h
 
+theorem funds_of_ok {inp : ByteArray} {r : UInt64} {d : ByteArray} (h : transferCheckedSpec inp = .ok r d) :
+    ¬ rd .b8 inp 160 < amount inp := by
+  have H : OkImp (fun _ _ => ¬ rd .b8 inp 160 < amount inp) (transferCheckedSpec inp) := by
+    unfold transferCheckedSpec
+    iterate 6 (apply OkImp.ite OkImp.err)
+    apply OkImp.ite' (fun _ => OkImp.err)
+    intro hn
+    exact ⟨fun _ _ _ => hn⟩
+  exact H.imp r d h
+
 inductive Ends : Res → Prop
   | ok (r : UInt64) (d : ByteArray) : Ends (.ok r d)
   | err (c k : UInt64) : Ends (.err c k)
