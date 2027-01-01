@@ -1,0 +1,80 @@
+diff --git a/crates/lean-svm-jit/src/memory.rs b/crates/lean-svm-jit/src/memory.rs
+index 215bf16..62f711b 100644
+--- a/crates/lean-svm-jit/src/memory.rs
++++ b/crates/lean-svm-jit/src/memory.rs
+@@ -585,6 +585,8 @@ pub struct InputMap {
+     /// The whole stack, and how much of it checked accesses have used.
+     stack: JitRegion,
+     stack_used: u64,
++    /// `lamports_off` of every account that was ever longer than at the start.
++    pub(crate) grown: Vec<usize>,
+ }
+ 
+ fn may_change_data(program_id: &[u8; 32], meta: &SerializedAccountMeta, owner: &[u8; 32]) -> bool {
+@@ -627,7 +629,7 @@ impl InputMap {
+         plain(&mut regions, end, ser.used_len as u64);
+         let host = ser.buffer.as_mut_ptr();
+         let map = Self { regions, host, insns, fault: None, syscall_refused: false,
+-            stack: JitRegion::default(), stack_used: 0 };
++            stack: JitRegion::default(), stack_used: 0, grown: Vec::new() };
+         let first = map.window(0);
+         ser.regions = Some(map);
+         first
+@@ -683,6 +685,10 @@ impl InputMap {
+             let end = (addr - r.start).checked_add(len);
+             if store && r.is_account && r.writable && end.is_some_and(|end| end <= r.reserved) {
+                 r.len = r.len.max(r.reserved.min(MAX_ACCOUNT_DATA_LEN));
++                let at = (r.start - MM_INPUT_START) as usize - 16;
++                if !self.grown.contains(&at) {
++                    self.grown.push(at);
++                }
+                 if self.fits(i, addr, len, store) {
+                     return Some(i);
+                 }
+@@ -754,6 +760,9 @@ impl SerializedInput {
+             }
+             if let Some(i) = map.find(MM_INPUT_START + meta.data_off as u64) {
+                 map.regions[i].len = acc.account.data.len() as u64;
++                if acc.account.data.len() > meta.original_data_len && !map.grown.contains(&meta.lamports_off) {
++                    map.grown.push(meta.lamports_off);
++                }
+                 map.regions[i].writable = may_change_data(program_id, meta, &acc.account.owner);
+             }
+         }
+diff --git a/crates/lean-svm-jit/src/runtime.rs b/crates/lean-svm-jit/src/runtime.rs
+index 706ed00..4b8f105 100644
+--- a/crates/lean-svm-jit/src/runtime.rs
++++ b/crates/lean-svm-jit/src/runtime.rs
+@@ -970,7 +970,7 @@ impl SvmEngine {
+         }
+ 
+         let pooled_in = self.input_pool.pop().unwrap_or_default();
+-        let mut ser = serialize_parameters_into(pooled_in, program_id, accounts, ix_data);
++        let mut ser = crate::memory::serialize_parameters_zeroed_buf(pooled_in, program_id, accounts, ix_data);
+ 
+         // Allocate stack & heap regions
+         let frame_mult = if jit_prog.verified.version.stack_frame_gaps() {
+@@ -1149,12 +1149,13 @@ impl SvmEngine {
+         let map = ser.regions.as_ref().expect("the input is split");
+         stack_buf[..map.stack_used(&ctx, STACK_FRAME_SIZE * frame_mult)].fill(0);
+         self.stack_pool.push(stack_buf);
++        let grown = map.grown.clone();
+         self.heap_pool.push(heap_buf);
+ 
+         let exit_code = match exit_res {
+             Ok(ec) => ec,
+             Err(trap) => {
+-                self.input_pool.push(ser.buffer);
++                crate::memory::scrub_serialized_input_for_reuse(&mut ser, &grown, false); self.input_pool.push(ser.buffer);
+                 return Err(ExecError::HardwareTrap(trap));
+             }
+         };
+@@ -1233,7 +1234,7 @@ impl SvmEngine {
+                 }
+             }
+         };
+-        self.input_pool.push(ser.buffer);
++        crate::memory::scrub_serialized_input_for_reuse(&mut ser, &grown, false); self.input_pool.push(ser.buffer);
+         out
+     }
+ 

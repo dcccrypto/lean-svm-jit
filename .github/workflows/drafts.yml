@@ -21,7 +21,10 @@ jobs:
           grep -m1 "model name" /proc/cpuinfo; cd t
           export CARGO_TARGET_DIR=$PWD/../target
           t() { (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9; b=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $b ../../../run-$1); }
-          git apply ../p/p/p-stack.patch; git add -A
-          for v in index win1 win2 win3; do git apply ../p/p/p-$v.patch || echo "no $v"; t $v; git checkout -q crates; done
+          git apply ../p/p/p-stack.patch; git apply ../p/p/p-prev.patch; git add -A; t prev
+          git apply ../p/p/p-idx2.patch; t idx2; git checkout -q crates
+          git apply ../p/p/p-sha.patch; git add -A; t sha
+          git apply ../p/p/p-slack.patch; t slack
+          (cd crates/lean-svm-jit; cargo test --release --lib sha256 2>&1 | grep "^test ")
           cd crates/lean-svm-jit
-          for r in 1 2; do for v in index win1 win2 win3; do ../../../run-$v --nocapture --test-threads 1 $([ $r = 2 ] && echo speed) 2>&1 | grep -E "^test a_|panicked|eager |lazy " | sed "s/^/$v /"; done; done
+          for r in 1 2; do for v in prev idx2 sha slack; do ../../../run-$v --nocapture --test-threads 1 $([ $r = 2 ] && echo speed) 2>&1 | grep -E "^test a_|panicked|eager |lazy " | sed "s/^/$v /"; done; done
