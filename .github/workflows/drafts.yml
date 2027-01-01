@@ -5,8 +5,12 @@ on:
 permissions:
   contents: read
 jobs:
-  profile:
+  speed:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
     steps:
       - uses: actions/checkout@v4
         with: { path: p }
@@ -15,16 +19,9 @@ jobs:
       - run: |
           set +e
           grep -m1 "model name" /proc/cpuinfo; cd t
-          sudo apt-get install -y linux-tools-common linux-tools-$(uname -r) libc6-dbg >/dev/null 2>&1
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          git apply ../p/p/p-stack.patch; git apply ../p/p/p-index.patch
+          export CARGO_TARGET_DIR=$PWD/../target
+          t() { (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9; b=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $b ../../../run-$1); }
+          git apply ../p/p/p-stack.patch; git add -A
+          for v in index win1 win2 win3; do git apply ../p/p/p-$v.patch || echo "no $v"; t $v; git checkout -q crates; done
           cd crates/lean-svm-jit
-          sed -i 's/time!(reference, sent.tx), time!(eager, sent.tx), time!(lazy, sent.tx)/(1, sent.units), time!(eager, sent.tx), (1, sent.units)/; s/(0\.\.3).map/(0..30).map/' tests/devnet_replay.rs
-          export CARGO_PROFILE_RELEASE_DEBUG=1 RUSTFLAGS="-C force-frame-pointers=yes"
-          cargo test --release --test devnet_replay --no-run 2>&1 | tee /tmp/b | tail -1
-          bin=$(sed -n 's/.*(\(.*\))$/\1/p' /tmp/b | tail -1)
-          perf record -e cpu-clock -F 2999 --call-graph fp -o /tmp/q.data $bin --nocapture speed 2>&1 | grep -E " ns,|samples"
-          echo "## DSO"; perf report -i /tmp/q.data --stdio --no-children -g none --sort dso 2>/dev/null | grep -v '^#' | grep -v '^$' > /tmp/a; head -8 /tmp/a
-          echo "## FLAT"; perf report -i /tmp/q.data --stdio --no-children -g none --sort dso,symbol 2>/dev/null | grep -v '^#' | grep -v '^$' > /tmp/a; head -45 /tmp/a | cut -c1-170
-          echo "## CHILDREN"; timeout 300 perf report -i /tmp/q.data --stdio --children -g none --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | grep -v 0x0000 > /tmp/a; head -70 /tmp/a | cut -c1-170
-          echo "## LIBC"; timeout 300 perf report -i /tmp/q.data --stdio --no-children -g caller,0.5,callee --max-stack 6 --dsos libc.so.6 --percent-limit 0.7 --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' > /tmp/a; head -90 /tmp/a | cut -c1-150
+          for r in 1 2; do for v in index win1 win2 win3; do ../../../run-$v --nocapture --test-threads 1 $([ $r = 2 ] && echo speed) 2>&1 | grep -E "^test a_|panicked|eager |lazy " | sed "s/^/$v /"; done; done

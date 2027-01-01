@@ -1,0 +1,173 @@
+diff --git a/crates/lean-svm-jit/src/jit.rs b/crates/lean-svm-jit/src/jit.rs
+index aab6ce9..7695c4f 100644
+--- a/crates/lean-svm-jit/src/jit.rs
++++ b/crates/lean-svm-jit/src/jit.rs
+@@ -30,6 +30,9 @@ pub const CTX_REGIONS_OFF: i32 = 144;
+ pub const CTX_FRAMES_OFF: i32 = 272;
+ pub const CTX_STACK_BIAS_OFF: i32 = 3352;
+ pub const CTX_INPUT_IS_SPLIT_OFF: i32 = 3360;
++pub const CTX_RECENT_OFF: i32 = 3392;
++/// How many input regions generated code finds by itself, besides `regions[1]`.
++pub const RECENT_REGIONS: usize = 3;
+ pub const CTX_MISS_ADDR_OFF: i32 = 3368;
+ pub const CTX_MISS_SPAN_OFF: i32 = 3376;
+ pub const CTX_MISS_HOST_OFF: i32 = 3384;
+@@ -123,6 +126,8 @@ pub struct JitContext {
+     pub miss_addr: u64, // offset 3368
+     pub miss_span: u64, // offset 3376
+     pub miss_host: u64, // offset 3384
++    /// The input regions used before `regions[1]`, if the input is split.
++    pub recent: [JitRegion; RECENT_REGIONS], // offset 3392
+ }
+ 
+ impl Default for JitContext {
+@@ -145,6 +150,7 @@ impl Default for JitContext {
+             miss_addr: 0,
+             miss_span: 0,
+             miss_host: 0,
++            recent: [JitRegion::default(); RECENT_REGIONS],
+         }
+     }
+ }
+diff --git a/crates/lean-svm-jit/src/memory.rs b/crates/lean-svm-jit/src/memory.rs
+index 8a55df4..9fe8662 100644
+--- a/crates/lean-svm-jit/src/memory.rs
++++ b/crates/lean-svm-jit/src/memory.rs
+@@ -565,6 +565,8 @@ pub enum AccountFault {
+     InvalidRealloc,
+ }
+ 
++const INDEX_SHIFT: u32 = 13;
++
+ /// The stack is handed out in pieces of this size.
+ pub(crate) const STACK_STEP: u64 = 16 * 1024;
+ 
+@@ -577,6 +579,8 @@ pub(crate) const STACK_STEP: u64 = 16 * 1024;
+ #[derive(Debug, Clone)]
+ pub struct InputMap {
+     regions: Vec<InputRegion>,
++    /// For every `1 << INDEX_SHIFT` bytes of the input the region their first byte is in.
++    index: Vec<u16>,
+     host: *mut u8,
+     insns: *const [Option<Insn>],
+     fault: Option<Fault>,
+@@ -625,8 +629,17 @@ impl InputMap {
+             end = meta.data_off as u64 + reserved;
+         }
+         plain(&mut regions, end, ser.used_len as u64);
++        let mut at = 0;
++        let index = (0..=ser.used_len as u64 >> INDEX_SHIFT).map(|page| {
++            let first = MM_INPUT_START + (page << INDEX_SHIFT);
++            while regions.get(at + 1).is_some_and(|r| r.start <= first) {
++                at += 1;
++            }
++            at as u16
++        });
++        let index = index.collect();
+         let host = ser.buffer.as_mut_ptr();
+-        let map = Self { regions, host, insns, fault: None, syscall_refused: false,
++        let map = Self { regions, index, host, insns, fault: None, syscall_refused: false,
+             stack: JitRegion::default(), stack_used: 0 };
+         let first = map.window(0);
+         ser.regions = Some(map);
+@@ -660,7 +673,13 @@ impl InputMap {
+     }
+ 
+     fn find(&self, addr: u64) -> Option<usize> {
+-        self.regions.partition_point(|r| r.start <= addr).checked_sub(1)
++        let page = addr.checked_sub(MM_INPUT_START)? >> INDEX_SHIFT;
++        let mut i = *self.index.get(page as usize)? as usize;
++        // An account takes more than a page, so this ends after two steps.
++        while self.regions.get(i + 1).is_some_and(|r| r.start <= addr) {
++            i += 1;
++        }
++        Some(i)
+     }
+ 
+     fn fits(&self, index: usize, addr: u64, len: u64, store: bool) -> bool {
+@@ -722,7 +741,8 @@ impl InputMap {
+                 .try_fold(0, |_, (off, len)| self.access(addr.wrapping_add(off), len, store))
+         };
+         let Some(current) = current else { return false };
+-        ctx.regions[1] = self.window(current);
++        ctx.recent.rotate_right(1);
++        ctx.recent[0] = std::mem::replace(&mut ctx.regions[1], self.window(current));
+         ctx.miss_host = self.host_at(addr);
+         true
+     }
+diff --git a/crates/lean-svm-jit/src/opt_jit.rs b/crates/lean-svm-jit/src/opt_jit.rs
+index 03cba1a..af611f2 100644
+--- a/crates/lean-svm-jit/src/opt_jit.rs
++++ b/crates/lean-svm-jit/src/opt_jit.rs
+@@ -34,7 +34,7 @@ use std::collections::HashMap;
+ use crate::jit::{
+     input_miss_call, map_reg, ExitCode, JitContext, JitRegion, CTX_CALLX_TBL_OFF,
+     CTX_CALL_DEPTH_OFF, CTX_CU_OFF, CTX_EXIT_CODE_OFF, CTX_FRAMES_OFF, CTX_INPUT_IS_SPLIT_OFF,
+-    CTX_NEXT_PC_OFF, CTX_NUM_SLOTS_OFF, CTX_REGIONS_OFF, CTX_REGS_OFF, CTX_STACK_BIAS_OFF, CTX_SYSCALL_OFF, CTX_TRAMPOLINE_OFF, EXIT_CODE_CONTINUE,
++    CTX_NEXT_PC_OFF, CTX_NUM_SLOTS_OFF, RECENT_REGIONS, CTX_RECENT_OFF, CTX_REGIONS_OFF, CTX_REGS_OFF, CTX_STACK_BIAS_OFF, CTX_SYSCALL_OFF, CTX_TRAMPOLINE_OFF, EXIT_CODE_CONTINUE,
+     FRAME_STRIDE, MAX_CALL_DEPTH, REGION_STRIDE,
+ };
+ use crate::memory::{MM_HEAP_START, MM_INPUT_START, MM_STACK_START, STACK_FRAME_SIZE};
+@@ -314,13 +314,7 @@ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
+     e.emit(X64Insn::PopReg(Reg::Rdx));
+     e.jmp(LBL_TRAP_ACCESS);
+ 
+-    let emit_single_region = |e: &mut OptEmitter, lbl: usize, r_idx: usize| {
+-        let r_off = CTX_REGIONS_OFF + (r_idx as i32) * REGION_STRIDE;
+-        let trap_lbl = match r_idx {
+-            0 => stack_miss_lbl,
+-            1 => miss_lbl,
+-            _ => trap_lbl,
+-        };
++    let emit_region = |e: &mut OptEmitter, lbl: usize, r_off: i32, trap_lbl: usize| {
+         e.label(lbl);
+         e.emit_all(&[
+             X64Insn::Load64(Reg::Rdx, Reg::R15, r_off),
+@@ -351,18 +345,30 @@ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
+         ]);
+     };
+ 
+-    emit_single_region(e, r_input_lbl, 1);
+-    emit_single_region(e, r_stack_lbl, 0);
+-    emit_single_region(e, r_heap_lbl, 2);
++    let region = |r_idx: i32| CTX_REGIONS_OFF + r_idx * REGION_STRIDE;
++    // The input region used last, then the ones before it.
++    let mut r_off = region(1);
++    let mut lbl = r_input_lbl;
++    for i in 0..RECENT_REGIONS as i32 {
++        let next_lbl = e.fresh_label();
++        emit_region(e, lbl, r_off, next_lbl);
++        e.label(next_lbl);
++        e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, r_off));
++        lbl = e.fresh_label();
++        r_off = CTX_RECENT_OFF + i * REGION_STRIDE;
++    }
++    emit_region(e, lbl, r_off, miss_lbl);
++    emit_region(e, r_stack_lbl, region(0), stack_miss_lbl);
++    emit_region(e, r_heap_lbl, region(2), trap_lbl);
+     if !is_store {
+-        emit_single_region(e, r_rodata_lbl, 3);
++        emit_region(e, r_rodata_lbl, region(3), trap_lbl);
+     }
+ 
+     e.label(stack_miss_lbl);
+     e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF));
+     e.jmp(ask_lbl);
+     e.label(miss_lbl);
+-    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF + REGION_STRIDE));
++    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, r_off));
+     e.label(ask_lbl);
+     e.emit_all(&[
+         X64Insn::Load64(Reg::Rdx, Reg::R15, CTX_INPUT_IS_SPLIT_OFF),
+diff --git a/crates/lean-svm-jit/src/syscalls.rs b/crates/lean-svm-jit/src/syscalls.rs
+index 8b69885..d9a3672 100644
+--- a/crates/lean-svm-jit/src/syscalls.rs
++++ b/crates/lean-svm-jit/src/syscalls.rs
+@@ -1809,6 +1809,7 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
+                     ser.refresh_regions(&state.program_id, state.caller_accounts, &synced)
+                 {
+                     ctx.regions[1] = r;
++                    ctx.recent = Default::default();
+                 }
+                 if ctx.cu_remaining < 0 {
+                     ctx.exit_code = ExitCode::OutOfCompute as u32;
