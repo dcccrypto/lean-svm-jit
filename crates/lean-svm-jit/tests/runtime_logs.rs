@@ -10,6 +10,7 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::Keypair;
 use solana_message::Message;
+use solana_rent::Rent;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
 
@@ -189,6 +190,7 @@ fn same(name: &str, lamports: u64, instructions: impl Fn(Address, Address) -> Ve
     };
     for mode in [JitMode::Eager, JitMode::OnTheFly] {
         let mut svm = LiteSVM::new().with_jit_mode(mode);
+        svm.set_sysvar(&reference.get_sysvar::<Rent>());
         for (id, elf) in &programs {
             svm.add_program(*id, elf).unwrap();
         }
