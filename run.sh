@@ -8,8 +8,8 @@ if [ $part = 5 ]; then
   mkdir -p sb sa; cp small/b_* sb; cp small/a_* sa
   T=10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160
   for s in 50 55; do ./jd --real sb --words $T,7,$s,1000,2000,3000,4000,16,1,0 --show 18,19 >> res/cases.txt 2>&1; done
-  ./jd --real sa --whole --n 600 --out res/a.txt --last last-a >/dev/null 2>&1
-  ./jd --real programs --each 2 > res/each.txt 2>&1
+  timeout 120 ./jd --real sa --whole --n 600 --out res/a.txt --last last-a >/dev/null 2>&1
+  timeout 240 ./jd --real programs --each 3 --eng 1 > res/each.txt 2>&1
 fi
 work() {
   w=$1; from=$(( (EPOCH * 1000 + part * 10 + w) * 1000000000 )); end=$(( $(date +%s) + MINS * 60 ))
