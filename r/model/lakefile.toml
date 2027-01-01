@@ -1,0 +1,14 @@
+name = "model"
+defaultTargets = ["Diff"]
+
+[[require]]
+name = "bytes"
+path = "../lean"
+
+[[require]]
+name = "lean-svm"
+git = "https://github.com/aeyakovenko/lean-svm"
+rev = "b0afb6251806c138d244eee9cc485a2f3f67e682"
+
+[[lean_lib]]
+name = "Diff"

@@ -1,6 +1,6 @@
 pass 
 import sys ,struct ,random ,hashlib 
-sys .path .insert (0 ,".")
+sys .path .insert (0 ,__import__ ("os").path .dirname (__import__ ("os").path .abspath (__file__ )))
 from sbpf0 import Elf ,Vm ,Fault ,serialize ,M64 
 from inputs import TOKEN ,b58d ,k 
 TOKEN22 =b58d ("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")

@@ -4,7 +4,8 @@ defaultTargets = ["Bytes"]
 
 [[require]]
 name = "lean-svm-jit"
-path = "../u1"
+git = "https://github.com/aeyakovenko/lean-svm-jit"
+rev = "1233721fce0d2d8cc3d0890ffaa8501edcad4041"
 
 [[lean_lib]]
 name = "Bytes"

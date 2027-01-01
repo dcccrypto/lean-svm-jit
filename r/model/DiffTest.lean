@@ -52,7 +52,7 @@ def why (inp : ByteArray) : String := Id.run do
   return s!"{w}"
 
 def main : IO Unit := do
-  let lines ← IO.FS.lines "../t/cases.txt"
+  let lines ← IO.FS.lines "../lean/cases.txt"
   let mut agreeOk := 0
   let mut agreeErr := 0
   let mut sameRcOtherBytes : Array String := #[]
