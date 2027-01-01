@@ -1,5 +1,5 @@
 name = "model"
-defaultTargets = ["Diff"]
+defaultTargets = ["Model"]
 
 [[require]]
 name = "bytes"
@@ -11,4 +11,5 @@ git = "https://github.com/aeyakovenko/lean-svm"
 rev = "b0afb6251806c138d244eee9cc485a2f3f67e682"
 
 [[lean_lib]]
-name = "Diff"
+name = "Model"
+roots = ["Diff", "Rule"]

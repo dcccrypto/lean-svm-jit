@@ -6,6 +6,9 @@ for t in python3 git lake; do
   command -v $t > /dev/null || { echo "$t is not installed (lake comes with elan: https://lean-lang.org/install)"; exit 1; }
 done
 mkdir -p build
+build() { # build DIR TARGET LOG
+  (cd "$1" && { lake build "$2" > "../build/$3" 2>&1 || { grep -A30 "error" "../build/$3" | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 "../build/$3")
+}
 
 echo "== 1"
 if [ "${OFFLINE:-}" = 1 ]; then
@@ -30,23 +33,31 @@ python3 tool/lift.py build/token.so Transfer transfer 4291 lean 4307,4319,4333 |
 python3 tool/lift.py build/token.so TransferChecked transfer_checked 254 lean 272,295,301,315 | { grep -v "^  blk" || true; }
 
 echo "== 3"
-(cd lean && { lake build Bytes > ../build/lake.log 2>&1 || { grep -A30 "error" ../build/lake.log | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 ../build/lake.log)
+build lean Bytes lake.log
 
 echo "== 4"
-(cd lean && lake env lean Ax.lean && lake env lean Ax2.lean) | tr '\n' ' ' | sed "s/'Bytes\./\n'Bytes./g"; echo
+(cd lean && lake env lean Ax.lean && lake env lean Ax2.lean) > build/axioms.txt
+python3 tool/axioms.py build/axioms.txt Bytes.Transfer.transfer_on_mainnet Bytes.Transfer.blk225_is_transfer \
+  Bytes.Transfer.blk225_ok Bytes.TransferChecked.entry_ok Bytes.TransferChecked.blk225_ok Bytes.rd8_write8 \
+  Bytes.TransferChecked.transfer_checked_on_mainnet Bytes.TransferChecked.blk225_is_transfer_checked
 
 echo "== 5"
 python3 tool/make_cases.py build/token.so lean/cases.txt 300
 python3 tool/make_cases.py build/token.so lean/cases2.txt 300 checked
-(cd lean && lake env lean Test.lean | tail -2)
-(cd lean && lake env lean Test2.lean | tail -1 && lake env lean Test3.lean | tail -1)
+(cd lean && lake env lean Test.lean && lake env lean Test2.lean)
 
 if [ "${1:-}" != "--no-model" ]; then
   echo "== 6"
-  (cd model && { lake build Diff > ../build/model.log 2>&1 || { grep -A30 "error" ../build/model.log | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 ../build/model.log && lake env lean DiffTest.lean && lake env lean DiffTest2.lean)
-fi
-if [ "${1:-}" != "--no-model" ]; then
+  build model Model model.log
+  (cd model && lake env lean DiffTest.lean && lake env lean DiffTest2.lean)
+
   echo "== 7"
+  (cd model && lake env lean Ax.lean) > build/axioms2.txt
+  python3 tool/axioms.py build/axioms2.txt Bytes.Rule.token_rule_on_mainnet Bytes.Rule.token_rule_of_spec
+  echo "--"
+  (cd lean && lake env lean Test3.lean)
+
+  echo "== 8"
   (cd lean && bash ../tool/mutants.sh)
 fi
 echo "== done"

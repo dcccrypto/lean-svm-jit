@@ -39,7 +39,7 @@ def model (inp : ByteArray) : UInt64 × ByteArray :=
   let (rc, mem') := LeanSVM.defaultCpiHandler (memOf inp (auxBytes inp)) (invOf inp)
   (rc, ⟨(Array.range inp.size).map (fun i => mem' (INPUT + i.toUInt64))⟩)
 
-def why (inp : ByteArray) : String := Id.run do
+def why (inp : ByteArray) : Array String := Id.run do
   let amt := amount inp
   let mut w : Array String := #[]
   if rd .b8 inp 21088 + amt < amt then w := w.push "r1"
@@ -50,7 +50,8 @@ def why (inp : ByteArray) : String := Id.run do
   if key inp 48 != TOKEN || key inp 20976 != TOKEN then w := w.push "r6"
   if key inp 10552 != TOKEN then w := w.push "r8"
   if decide (isMultisig inp) then w := w.push s!"r7(m={rd .b1 inp 31528},init={rd .b1 inp 31530},signer={rd .b1 inp 31441})"
-  return s!"{w}"
+  if inp.get! 10 == 0 || inp.get! 20938 == 0 then w := w.push "r9"
+  return w
 
 def main : IO Unit := do
   let lines ← IO.FS.lines "../lean/cases2.txt"
@@ -59,6 +60,7 @@ def main : IO Unit := do
   let mut sameRcOtherBytes : Array String := #[]
   let mut modelOnly : Array String := #[]
   let mut bytesOnly : Array String := #[]
+  let mut unexplained : Array String := #[]
   for l in lines do
     match l.splitOn "|" with
     | [name, hex, _, _, _] =>
@@ -68,15 +70,22 @@ def main : IO Unit := do
       | .ok _ d =>
         if rc == 0 then
           if out.data == d.data then agreeOk := agreeOk + 1 else sameRcOtherBytes := sameRcOtherBytes.push name
-        else bytesOnly := bytesOnly.push (name ++ " " ++ why inp)
+        else
+          if (why inp).isEmpty then unexplained := unexplained.push name
+          bytesOnly := bytesOnly.push s!"{name} {why inp}"
       | _ =>
-        if rc == 0 then modelOnly := modelOnly.push (name ++ " " ++ why inp) else agreeErr := agreeErr + 1
-    | _ => pure ()
+        if rc == 0 then
+          if (why inp).isEmpty then unexplained := unexplained.push name
+          modelOnly := modelOnly.push s!"{name} {why inp}"
+        else agreeErr := agreeErr + 1
+    | _ => unexplained := unexplained.push "(a line that is no case)"
   IO.println s!"T2 A: {agreeOk}; B: {agreeErr}"
   IO.println s!"C ({sameRcOtherBytes.size}): {sameRcOtherBytes}"
   IO.println s!"D ({bytesOnly.size}):"
   for x in bytesOnly do IO.println s!"  {x}"
   IO.println s!"E ({modelOnly.size}):"
   for x in modelOnly do IO.println s!"  {x}"
+  unless sameRcOtherBytes.isEmpty && unexplained.isEmpty do
+    throw (IO.userError s!"C {sameRcOtherBytes}; U {unexplained}")
 
 #eval main

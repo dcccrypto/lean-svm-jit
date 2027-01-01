@@ -6,3 +6,5 @@ import Bytes.Transfer
 import Bytes.TransferSpec
 import Bytes.TransferChecked
 import Bytes.TransferCheckedSpec
+import Bytes.TransferCheckedFacts
+import Bytes.Check

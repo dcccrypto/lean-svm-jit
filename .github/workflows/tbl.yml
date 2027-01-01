@@ -11,24 +11,24 @@ defaults:
 jobs:
   a:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: s0
-        run: cd r && r=0 && { bash run.sh > o0.log 2>&1 || r=$?; } && echo "exit $r" && tail -2 o0.log
       - run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - uses: actions/cache@v4
+        with:
+          path: |
+            r/model/.lake
+            r/lean/.lake
+          key: k3-${{ hashFiles('r/lean/Bytes/Step.lean', 'r/tool/blocks.py', 'r/tool/lift.py') }}
+          restore-keys: k3-
       - name: s1
-        run: cd r && ERR_LINES=400 bash run.sh 2>&1 | cut -c1-700
+        run: cd r && OFFLINE=1 ERR_LINES=400 bash run.sh --no-model 2>&1 | cut -c1-900
       - name: s2
         if: always()
-        run: |
-          cd r
-          for mode in half flip junk busy; do
-            python3 ../f.py $mode data/token.so 8899 & p=$!
-            sleep 1
-            r=0; RPC_URL=http://127.0.0.1:8899 bash run.sh --no-model > o2.log 2>&1 || r=$?; echo "$mode: exit $r"; sed -n 2,5p o2.log | cut -c1-200; tail -1 o2.log | cut -c1-200
-            kill $p || true
-          done
-          r=0; RPC_URL=http://127.0.0.1:9 bash run.sh --no-model > o2.log 2>&1 || r=$?; echo "closed port: exit $r"; sed -n 2,4p o2.log | cut -c1-200; tail -1 o2.log | cut -c1-200
+        run: cd r && OFFLINE=1 ERR_LINES=500 bash run.sh 2>&1 | cut -c1-900 | awk '/^== 6/{p=1} p'
+      - name: s3
+        if: always()
+        run: cd r && bash ../n.sh

@@ -37,8 +37,8 @@ def transfer_checked (**o ):
     d [109 :113 ]=bytes (g ("ntag_s",[0 ,0 ,0 ,0 ]))
     t =bytearray (tokacc (g ("mint_d",mint ),bob ,g ("amt_d",5 ),g ("state_d",1 )))
     t [109 :113 ]=bytes (g ("ntag_d",[0 ,0 ,0 ,0 ]))
-    accs =[dict (key =k ("src"),owner =g ("prog_s",TOKEN ),lamports =g ("lam_s",2039280 ),data =bytes (d ),writable =1 ),
+    accs =[dict (key =k ("src"),owner =g ("prog_s",TOKEN ),lamports =g ("lam_s",2039280 ),data =bytes (d ),writable =g ("w_s",1 )),
     dict (key =g ("mint_key",mint ),owner =g ("prog_m",TOKEN ),lamports =1461600 ,data =g ("mint_data",mintacc (decimals =g ("mint_dec",6 ),init =g ("mint_init",1 )))),
-    dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =1 ),
+    dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =g ("w_d",1 )),
     dict (key =g ("auth",alice ),owner =g ("auth_owner",bytes (32 )),lamports =1 ,data =g ("auth_data",b""),signer =g ("signer",1 ))]
     return serialize (accs ,bytes ([12 ])+struct .pack ("<Q",g ("amt",300 ))+bytes ([g ("dec",6 )])+g ("ix_tail",b""),TOKEN )

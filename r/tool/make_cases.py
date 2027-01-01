@@ -22,8 +22,8 @@ def case (**o ):
     t =bytearray (165 )
     t [0 :32 ]=g ("mint_d",mint );t [32 :64 ]=bob ;t [64 :72 ]=struct .pack ("<Q",g ("amt_d",5 ));t [108 ]=g ("state_d",1 )
     t [109 :113 ]=bytes (g ("ntag_d",[0 ,0 ,0 ,0 ]))
-    accs =[dict (key =k ("src"),owner =g ("prog_s",TOKEN ),lamports =g ("lam_s",2039280 ),data =bytes (d ),writable =1 ),
-    dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =1 ),
+    accs =[dict (key =k ("src"),owner =g ("prog_s",TOKEN ),lamports =g ("lam_s",2039280 ),data =bytes (d ),writable =g ("w_s",1 )),
+    dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =g ("w_d",1 )),
     dict (key =g ("auth",alice ),owner =g ("auth_owner",bytes (32 )),lamports =1 ,data =g ("auth_data",b""),signer =g ("signer",1 ))]
     ix =bytes ([3 ])+struct .pack ("<Q",g ("amt",300 ))+g ("ix_tail",b"")
     return serialize (accs ,ix ,TOKEN )[0 ]
@@ -52,6 +52,9 @@ hand ={
 "multisig_t22_m0":dict (auth_data =ms (0 ,1 ,1 ),auth_owner =TOKEN22 ,signer =0 ),
 "multisig_init2":dict (auth_data =ms (1 ,1 ,2 ),auth_owner =TOKEN ),
 "len355_system":dict (auth_data =ms (0 ,1 ,1 )),"len355_system_nosig":dict (auth_data =ms (0 ,1 ,1 ),signer =0 ),
+"zero_readonly":dict (amt =0 ,w_s =0 ,w_d =0 ),"readonly_src":dict (w_s =0 ),"readonly_dst":dict (w_d =0 ),
+"signer355_t22":dict (auth_data =ms (1 ,1 ,1 ),auth_owner =TOKEN22 ),
+"native_dst_backed":dict (ntag_d =[1 ,0 ,0 ,0 ],lam_d =2039285 ),
 "auth_len_13":dict (auth_data =bytes (13 )),"ix_longer":dict (ix_tail =b"\x07\x07\x07"),
 }
 
@@ -81,6 +84,8 @@ def randomcase ():
         o ["lam_s"]=rnd .choice ([0 ,100 ,2039280 ,M64 ]);o ["lam_d"]=rnd .choice ([0 ,2039280 ,M64 ])
     if r ()<.15 :o ["prog_s"]=rnd .choice ([k ("x"),flip (TOKEN ,rnd .randrange (4 ))])
     if r ()<.15 :o ["prog_d"]=rnd .choice ([k ("x"),flip (TOKEN ,rnd .randrange (4 ))])
+    if r ()<.08 :o ["w_s"]=0 
+    if r ()<.08 :o ["w_d"]=0 
     return o 
 
 n =int (sys .argv [3 ])if len (sys .argv )>3 else 300 
