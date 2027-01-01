@@ -10,7 +10,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           git clone -q https://github.com/aeyakovenko/lean-svm-jit repo && git -C repo checkout -q 3fadd19
-          d=repo/crates/lean-svm-jit; cp manifest.toml $d/Cargo.toml; cp manifest.lock $d/Cargo.lock
       - if: matrix.v == 'b'
         env: { CHANGE: "${{ secrets.CHANGE }}" }
         run: echo "$CHANGE" | base64 -d | gunzip > /tmp/c && git -C repo apply /tmp/c
