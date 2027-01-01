@@ -1,0 +1,128 @@
+[package]
+name = "lean-svm-jit"
+version = "0.1.0"
+edition = "2021"
+description = "Provably safe, zero-dependency sBPF v0..v3 to x86-64 JIT compiler and drop-in LiteSVM replacement (formally verified in Lean 4)"
+license = "Apache-2.0"
+
+[features]
+default = ["litesvm-compat"]
+# Enables the drop-in `LiteSVM` API using standard Solana SDK data types.
+# Disable with `--no-default-features` for a literal 0-dependency validator JIT engine!
+litesvm-compat = [
+    "dep:solana-account",
+    "dep:solana-address",
+    "dep:solana-clock",
+    "dep:solana-instruction",
+    "dep:solana-message",
+    "dep:solana-signer",
+    "dep:solana-transaction",
+]
+
+[dependencies]
+solana-account = { version = "4", optional = true }
+solana-address = { version = "~2.7.0", optional = true }
+solana-clock = { version = "3", optional = true }
+solana-instruction = { version = "3", optional = true }
+solana-message = { version = "4", optional = true, features = ["wincode"] }
+solana-signer = { version = "3", optional = true }
+solana-transaction = { version = "4", optional = true }
+
+[dev-dependencies]
+litesvm = "=0.18.5"
+solana-keypair = "3"
+agave-feature-set = "4.3"
+ed25519-dalek = { version = "2", features = ["digest", "hazmat"] }
+agave-reserved-account-keys = { version = "4.3", features = ["agave-unstable-api"] }
+
+[[test]]
+name = "diff_fuzz_litesvm"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "bench_vs_agave"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "diff_1000_programs_cu"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "bench_batch_replay"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "bench_mainnet_pump_jup"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "bench_sbpf_mainnet_pump_jup"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "spl_token_mainnet_diff"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "spl_token_2022_diff"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "program_error_diff"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "end_of_program"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "rent_state_diff"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "instructions_sysvar"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "replay_1000_blocks"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "transaction_effects"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "system_ata_litesvm_diff"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "diff_tier1_builtins_syscalls"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "agave_runtime_parity"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "reentrancy"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "transaction_checks"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "loader_diff"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "memory_regions"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "lookup_tables"
+required-features = ["litesvm-compat"]
+
+[[test]]
+name = "lookup_table_program"
+required-features = ["litesvm-compat"]
