@@ -16,17 +16,14 @@ jobs:
           sudo apt-get install -y linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || true
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           cd crates/lean-svm-jit
-          cp tests/devnet_replay.rs /tmp/orig.rs
-          # which transactions are slower here than in litesvm
-          sed -i 's/^    let n = times.len();/    let mut order: Vec<usize> = (0..times.len()).collect(); order.sort_by(|a, b| (times[*a][0] * times[*b][1]).cmp(\&(times[*b][0] * times[*a][1]))); for i in order.iter().take(12).chain(order.iter().rev().take(6)) { println!("RATIO {:.2} {:?} {}", times[*i][0] as f64 \/ times[*i][1] as f64, times[*i], what[*i]); } let mut kinds: std::collections::BTreeMap<String, (u64, u64, u64)> = Default::default(); for (t, w) in times.iter().zip(\&what) { let k = kinds.entry(w.split(" @").next().unwrap().to_string()).or_default(); k.0 += 1; k.1 += t[0]; k.2 += t[1]; } for (k, v) in kinds { println!("KIND {:5} {:8} {:8} {:.2} {k}", v.0, v.1 \/ v.0, v.2 \/ v.0, v.1 as f64 \/ v.2 as f64); }\n    let n = times.len();/; s/^                    times.push(now.map(|t| t.0));/                    times.push(now.map(|t| t.0)); { let m = \&sent.tx.message; let k = m.static_account_keys(); what.push(format!("{} @{}", m.instructions().iter().map(|i| format!("{}:{:?}", \&k[i.program_id_index as usize].to_string()[..5], i.data.first())).collect::<Vec<_>>().join(" "), sent.units)); }/; s/let (mut times, mut units, mut other) = (vec!\[\], 0, 0);/let (mut times, mut units, mut other) = (vec![], 0, 0); let mut what: Vec<String> = vec![];/' tests/devnet_replay.rs
-          cargo test --release --test devnet_replay -- --nocapture speed 2>&1 | grep -E "^error|^  -->|RATIO|KIND| ns," | cut -c1-330
-          cp /tmp/orig.rs tests/devnet_replay.rs
           # the eager engine alone, more rounds, so that the samples are its own
           sed -i 's/time!(reference, sent.tx), time!(eager, sent.tx), time!(lazy, sent.tx)/(1, sent.units), time!(eager, sent.tx), (1, sent.units)/; s/(0\.\.3).map/(0..30).map/' tests/devnet_replay.rs
           export CARGO_PROFILE_RELEASE_DEBUG=1
-          cargo test --release --test devnet_replay --no-run 2>&1 | tail -1
-          bin=$(find $PWD/target/release ../../target/release -type f -perm -u+x -name 'devnet_replay-*' 2>/dev/null | head -1); echo "bin $bin"
+          cargo test --release --test devnet_replay --no-run 2>&1 | tee /tmp/b | tail -1
+          bin=$(sed -n 's/.*(\(.*\))$/\1/p' /tmp/b | tail -1); ls -la $bin
+          sudo apt-get install -y libc6-dbg >/dev/null 2>&1 || true
           perf record -e cpu-clock -F 999 --call-graph dwarf,16384 -o /tmp/p.data $bin --nocapture speed 2>&1 | grep -E "ns,|transactions|samples|error" || true
           perf record -e cpu-clock -F 2999 -o /tmp/q.data $bin --nocapture speed 2>&1 | grep -E "ns,|samples|error" || true
           echo "## FLAT"; perf report -i /tmp/q.data --stdio --no-children --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60 | cut -c1-170
-          echo "## CHILDREN"; timeout 500 perf report -i /tmp/p.data --stdio --children -g none --sort symbol --no-inline 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90 | cut -c1-170
+          echo "## CALLERS"; timeout 400 perf report -i /tmp/p.data --stdio --no-children -G --percent-limit 1.2 --max-stack 12 --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' > /tmp/c || true; head -220 /tmp/c | cut -c1-170
+          echo "## ANNOTATE"; timeout 200 perf annotate -i /tmp/q.data --stdio -l '<lean_svm_jit::memory::InputMap>::access' 2>/dev/null | grep -E '^ +[0-9]+\.[0-9]+' | sort -rn > /tmp/d || true; head -40 /tmp/d | cut -c1-170
