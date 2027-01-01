@@ -4,7 +4,11 @@ expect_fail() { # name, command...
   n=$1; shift
   if "$@" > n.out 2>&1; then echo "$n: PASSED (must fail)"; bad=1; else echo "$n: fails as it must: $(grep -m1 -o 'uncaught exception.*\|NOT ACCEPTED.*\|error:.*' n.out | cut -c1-160)"; fi
 }
-cp lean/cases.txt c.bak; cp lean/cases2.txt c2.bak; cp build/token.so t.bak
+expect_pass() { n=$1; shift; if "$@" > n.out 2>&1; then echo "$n: passes"; else echo "$n: FAILS (must pass): $(grep -m1 -o 'uncaught exception.*\|error:.*' n.out | cut -c1-160)"; bad=1; fi; }
+cp lean/cases.txt c.bak && cp lean/cases2.txt c2.bak && cp build/token.so t.bak || { echo "no full run before"; exit 1; }
+expect_pass P1 bash -c "cd lean && lake env lean Test.lean"
+expect_pass P2 bash -c "cd lean && lake env lean Test2.lean"
+expect_pass P3 bash -c "cd model && lake env lean DiffTest.lean"
 python3 - <<'PY'
 for f in ("lean/cases.txt", "lean/cases2.txt"):
     ls = open(f).read().split("\n")

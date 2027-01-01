@@ -99,16 +99,17 @@ theorem moved_lam (inp d0 : ByteArray) (hs : 21096 ≤ d0.size) :
     rw [hm, if_neg he2, rd8_write8 (writeBytesLE d2 80 .b8 (rd .b8 d2 80 - amount inp)) 21008 _ s3,
       r64_w8 d2 80 _ 21008 (by omega), e2]
 
-def OkImp (Q : UInt64 → ByteArray → Prop) (res : Res) : Prop := ∀ r d, res = .ok r d → Q r d
+structure OkImp (Q : UInt64 → ByteArray → Prop) (res : Res) : Prop where
+  imp : ∀ r d, res = .ok r d → Q r d
 
 theorem OkImp.err {Q : UInt64 → ByteArray → Prop} {c k : UInt64} : OkImp Q (.err c k) :=
-  fun _ _ h => by cases h
+  ⟨fun _ _ h => by cases h⟩
 
 theorem OkImp.ok {Q : UInt64 → ByteArray → Prop} {r : UInt64} {d : ByteArray} (h : Q r d) : OkImp Q (.ok r d) :=
-  fun r' d' e => by
+  ⟨fun r' d' e => by
     injection e with e1 e2
     subst e1; subst e2
-    exact h
+    exact h⟩
 
 theorem OkImp.ite {Q : UInt64 → ByteArray → Prop} {p : Prop} {_ : Decidable p} {x y : Res}
     (hx : OkImp Q x) (hy : OkImp Q y) : OkImp Q (if p then x else y) := by
@@ -155,7 +156,7 @@ theorem fin_of_ok {inp : ByteArray} {r : UInt64} {d : ByteArray} (h : transferCh
   have ho : OkImp (QF inp) (ownerPath inp) := by
     unfold ownerPath
     exact OkImp.ite OkImp.err (withAuth_pass inp _ (finish_fin inp inp (.inl rfl)))
-  exact spec_tail inp (OkImp.ite hd ho) r d h
+  exact (spec_tail inp (OkImp.ite hd ho)).imp r d h
 
 structure Facts (inp d : ByteArray) : Prop where
 
@@ -218,17 +219,18 @@ theorem auth_of_ok {inp : ByteArray} {r : UInt64} {d : ByteArray} (h : transferC
     AuthFact inp := by
   have hd : (rd .b1 inp 168 = 1 ∧ key inp 172 = key inp 31448) →
       OkImp (fun _ _ => AuthFact inp) (delegatePath inp) := by
-    intro hc r d h
+    intro hc
+    refine ⟨fun r d h => ?_⟩
     unfold delegatePath at h
     exact ⟨.inr hc, withAuth_fact inp _ h⟩
   have ho : OkImp (fun _ _ => AuthFact inp) (ownerPath inp) := by
-    intro r d h
+    refine ⟨fun r d h => ?_⟩
     unfold ownerPath at h
     by_cases hk : key inp 128 ≠ key inp 31448
     · rw [if_pos hk] at h
       cases h
     · rw [if_neg hk] at h
       exact ⟨.inl (Classical.byContradiction hk), withAuth_fact inp _ h⟩
-  exact spec_tail inp (OkImp.ite' hd (fun _ => ho)) r d h
+  exact (spec_tail inp (OkImp.ite' hd (fun _ => ho))).imp r d h
 
 end Bytes.TransferChecked
