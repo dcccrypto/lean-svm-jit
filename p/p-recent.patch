@@ -1,0 +1,39 @@
+diff --git a/crates/lean-svm-jit/src/memory.rs b/crates/lean-svm-jit/src/memory.rs
+index 8a55df4..4fa1d5e 100644
+--- a/crates/lean-svm-jit/src/memory.rs
++++ b/crates/lean-svm-jit/src/memory.rs
+@@ -582,6 +582,8 @@ pub struct InputMap {
+     fault: Option<Fault>,
+     /// Whether a syscall ended the program.
+     syscall_refused: bool,
++    /// The regions used last.
++    recent: [usize; 4],
+     /// The whole stack, and how much of it checked accesses have used.
+     stack: JitRegion,
+     stack_used: u64,
+@@ -626,7 +628,7 @@ impl InputMap {
+         }
+         plain(&mut regions, end, ser.used_len as u64);
+         let host = ser.buffer.as_mut_ptr();
+-        let map = Self { regions, host, insns, fault: None, syscall_refused: false,
++        let map = Self { regions, host, insns, fault: None, syscall_refused: false, recent: [0; 4],
+             stack: JitRegion::default(), stack_used: 0 };
+         let first = map.window(0);
+         ser.regions = Some(map);
+@@ -675,8 +677,16 @@ impl InputMap {
+ 
+     /// The region of an access by the program or a syscall, longer than before if a store needs that.
+     fn access(&mut self, addr: u64, len: u64, store: bool) -> Option<usize> {
++        for n in 0..4 {
++            let i = self.recent[n];
++            if addr >= self.regions[i].start && self.fits(i, addr, len, store) {
++                return Some(i);
++            }
++        }
+         if let Some(i) = self.find(addr) {
+             if self.fits(i, addr, len, store) {
++                self.recent.rotate_right(1);
++                self.recent[0] = i;
+                 return Some(i);
+             }
+             let r = &mut self.regions[i];

@@ -1,0 +1,226 @@
+diff --git a/crates/lean-svm-jit/src/jit.rs b/crates/lean-svm-jit/src/jit.rs
+index 0476ee9..aab6ce9 100644
+--- a/crates/lean-svm-jit/src/jit.rs
++++ b/crates/lean-svm-jit/src/jit.rs
+@@ -114,9 +114,9 @@ pub struct JitContext {
+     /// Precomputed `regions[0].host_ptr.wrapping_sub(regions[0].vaddr)` for statically-proven
+     /// zero-branch `r10` stack-frame accesses (offset 3352; preserves all Lean offsets 0..3344).
+     pub stack_bias: u64,
+-    /// 1 if `regions[1]` is only the input region used last, and generated code has to ask the
+-    /// trampoline for the right one when an access is not inside it ([`crate::memory::InputMap`]).
+-    /// 0 if `regions[1]` is the whole input.
++    /// 1 if `regions[1]` is only the input region used last and `regions[0]` the part of the stack
++    /// used so far, and generated code has to ask the trampoline when an access is not inside them
++    /// ([`crate::memory::InputMap`]). 0 if they are the whole input and the whole stack.
+     pub input_is_split: u64, // offset 3360
+     /// Address, span and (as the answer) host address of an access outside of `regions[1]`.
+     /// Bits 32.. of the span name the merged accesses, see `sbpf::AccessRun::tag`.
+diff --git a/crates/lean-svm-jit/src/memory.rs b/crates/lean-svm-jit/src/memory.rs
+index 9e951c3..8a55df4 100644
+--- a/crates/lean-svm-jit/src/memory.rs
++++ b/crates/lean-svm-jit/src/memory.rs
+@@ -565,6 +565,9 @@ pub enum AccountFault {
+     InvalidRealloc,
+ }
+ 
++/// The stack is handed out in pieces of this size.
++pub(crate) const STACK_STEP: u64 = 16 * 1024;
++
+ /// The regions of a program's input (SIMD-0460, `virtual_address_space_adjustments`).
+ ///
+ /// The data of every account is a region that is as long as the data, and is writable only if the
+@@ -579,6 +582,9 @@ pub struct InputMap {
+     fault: Option<Fault>,
+     /// Whether a syscall ended the program.
+     syscall_refused: bool,
++    /// The whole stack, and how much of it checked accesses have used.
++    stack: JitRegion,
++    stack_used: u64,
+ }
+ 
+ fn may_change_data(program_id: &[u8; 32], meta: &SerializedAccountMeta, owner: &[u8; 32]) -> bool {
+@@ -620,12 +626,39 @@ impl InputMap {
+         }
+         plain(&mut regions, end, ser.used_len as u64);
+         let host = ser.buffer.as_mut_ptr();
+-        let map = Self { regions, host, insns, fault: None, syscall_refused: false };
++        let map = Self { regions, host, insns, fault: None, syscall_refused: false,
++            stack: JitRegion::default(), stack_used: 0 };
+         let first = map.window(0);
+         ser.regions = Some(map);
+         first
+     }
+ 
++    /// Hands out `stack` as the program uses it, `used` bytes at first. Returns the region for these.
++    pub(crate) fn watch_stack(&mut self, stack: JitRegion, used: u64) -> JitRegion {
++        self.stack = stack;
++        self.stack_used = used;
++        JitRegion { len: used, ..stack }
++    }
++
++    /// How much of the stack is not zero at most, from its start, when a program has run in `ctx`.
++    ///
++    /// An access goes through [`Self::stack_at`], or is at a fixed place in the frame of its function
++    /// and not checked. Each call has left a frame pointer in `ctx.frames`.
++    pub(crate) fn stack_used(&self, ctx: &JitContext, frame: usize) -> usize {
++        let calls = ctx.frames.iter().rposition(|f| f.saved_r10 != 0).map_or(0, |i| i + 1);
++        ((calls + 1) * frame).max(self.stack_used as usize).min(self.stack.len as usize)
++    }
++
++    /// The host address of a stack access.
++    fn stack_at(&mut self, addr: u64, len: u64) -> Option<u64> {
++        let off = addr.checked_sub(self.stack.vaddr)?;
++        let end = off.checked_add(len).filter(|end| *end <= self.stack.len)?;
++        if end > self.stack_used {
++            self.stack_used = end.next_multiple_of(STACK_STEP).min(self.stack.len);
++        }
++        Some(self.stack.host_ptr + off)
++    }
++
+     fn find(&self, addr: u64) -> Option<usize> {
+         self.regions.partition_point(|r| r.start <= addr).checked_sub(1)
+     }
+@@ -669,11 +702,17 @@ impl InputMap {
+         }
+     }
+ 
+-    /// Answer generated code whose access is not inside `ctx.regions[1]`: make the region of the
+-    /// access current, or refuse. Merged accesses are checked one by one, since each of them may be
++    /// Answer generated code whose access is not inside `ctx.regions[0]` or `ctx.regions[1]`: make
++    /// the stack longer, or the region of the access current, or refuse. Merged accesses are checked one by one, since each of them may be
+     /// in a region of its own; the regions are next to each other in host memory as well.
+     pub(crate) fn serve_miss(&mut self, ctx: &mut JitContext, store: bool) -> bool {
+         let (addr, span, tag) = (ctx.miss_addr, ctx.miss_span as u32, (ctx.miss_span >> 32) as u32);
++        if addr >> 32 == MM_STACK_START >> 32 {
++            let Some(host) = self.stack_at(addr, span as u64) else { return false };
++            ctx.regions[0].len = self.stack_used;
++            ctx.miss_host = host;
++            return true;
++        }
+         let current = if tag == 0 {
+             self.access(addr, span as u64, store)
+         } else {
+@@ -758,6 +797,10 @@ fn translate_guest(ctx: &JitContext, vaddr: u64, len: usize, write: bool) -> Opt
+         // `regions[1]` may now be shorter than its region, but never longer.
+         return map.access(vaddr, len, write).map(|_| map.host_at(vaddr));
+     }
++    if let Some(map) = map.as_mut().filter(|_| vaddr >> 32 == MM_STACK_START >> 32) {
++        // Nor is `regions[0]` longer than what is used.
++        return map.stack_at(vaddr, len);
++    }
+     let regions = if write { &ctx.regions[..3] } else { &ctx.regions[..] };
+     let hit = regions.iter().enumerate().find(|(i, r)| {
+         // With a map, `regions[1]` is only a part of the input.
+diff --git a/crates/lean-svm-jit/src/opt_jit.rs b/crates/lean-svm-jit/src/opt_jit.rs
+index b7de6df..03cba1a 100644
+--- a/crates/lean-svm-jit/src/opt_jit.rs
++++ b/crates/lean-svm-jit/src/opt_jit.rs
+@@ -281,12 +281,15 @@ fn emit_prologue(e: &mut OptEmitter) {
+ /// On out-of-bounds / RO-write fault: discards the 8-byte leaf return address via `pop rdx`
+ /// and jumps to `LBL_TRAP_ACCESS`.
+ ///
+-/// Region 1 is the input region used last. An access that is not inside it goes to the host, which
+-/// makes the right region current ([`crate::memory::InputMap`]) or refuses.
++/// Region 1 is the input region used last, and region 0 the part of the stack used so far. An access
++/// that is not inside them goes to the host, which makes the right region current or the stack longer
++/// ([`crate::memory::InputMap`]), or refuses.
+ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
+     e.label(if is_store { LBL_HELPER_MEM_WRITE } else { LBL_HELPER_MEM_READ });
+     let trap_lbl = e.fresh_label();
+     let miss_lbl = e.fresh_label();
++    let stack_miss_lbl = e.fresh_label();
++    let ask_lbl = e.fresh_label();
+     let r_input_lbl = e.fresh_label();
+     let r_stack_lbl = e.fresh_label();
+     let r_heap_lbl = e.fresh_label();
+@@ -313,7 +316,11 @@ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
+ 
+     let emit_single_region = |e: &mut OptEmitter, lbl: usize, r_idx: usize| {
+         let r_off = CTX_REGIONS_OFF + (r_idx as i32) * REGION_STRIDE;
+-        let trap_lbl = if r_idx == 1 { miss_lbl } else { trap_lbl };
++        let trap_lbl = match r_idx {
++            0 => stack_miss_lbl,
++            1 => miss_lbl,
++            _ => trap_lbl,
++        };
+         e.label(lbl);
+         e.emit_all(&[
+             X64Insn::Load64(Reg::Rdx, Reg::R15, r_off),
+@@ -351,9 +358,13 @@ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
+         emit_single_region(e, r_rodata_lbl, 3);
+     }
+ 
++    e.label(stack_miss_lbl);
++    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF));
++    e.jmp(ask_lbl);
+     e.label(miss_lbl);
++    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF + REGION_STRIDE));
++    e.label(ask_lbl);
+     e.emit_all(&[
+-        X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF + REGION_STRIDE),
+         X64Insn::Load64(Reg::Rdx, Reg::R15, CTX_INPUT_IS_SPLIT_OFF),
+         X64Insn::TestRR64(Reg::Rdx, Reg::Rdx),
+     ]);
+diff --git a/crates/lean-svm-jit/src/runtime.rs b/crates/lean-svm-jit/src/runtime.rs
+index ac4dbc6..706ed00 100644
+--- a/crates/lean-svm-jit/src/runtime.rs
++++ b/crates/lean-svm-jit/src/runtime.rs
+@@ -17,7 +17,7 @@ use crate::crypto::Sha256;
+ use crate::jit::{ExitCode, JitContext, JitMode, JitProgram, JitRegion};
+ use crate::memory::{
+     deserialize_parameters, serialize_parameters_into, AccountFault, InputMap, InvokeAccount,
+-    RuntimeAccount, MAX_CALL_DEPTH, MM_HEAP_START, MM_INPUT_START, MM_STACK_START,
++    RuntimeAccount, MAX_CALL_DEPTH, MM_HEAP_START, MM_INPUT_START, MM_STACK_START, STACK_STEP,
+     STACK_FRAME_SIZE,
+ };
+ use crate::sbpf::{parse_elf, verify_loaded_elf, verify_program, VerifyError, Version};
+@@ -980,10 +980,8 @@ impl SvmEngine {
+         };
+         let stack_bytes = MAX_CALL_DEPTH * STACK_FRAME_SIZE * frame_mult;
+         let mut stack_buf = match self.stack_pool.pop() {
+-            Some(mut buf) if buf.len() == stack_bytes => {
+-                buf.fill(0);
+-                buf
+-            }
++            // It went back into the pool all zero.
++            Some(buf) if buf.len() == stack_bytes => buf,
+             _ => vec![0u8; stack_bytes],
+         };
+         let mut heap_buf = match self.heap_pool.pop() {
+@@ -1008,13 +1006,21 @@ impl SvmEngine {
+ 
+         let first_input_region =
+             InputMap::split(program_id, &mut ser, accounts, &jit_prog.verified.insns);
++        let whole_stack = JitRegion {
++            vaddr: MM_STACK_START,
++            len: stack_buf.len() as u64,
++            host_ptr: stack_buf.as_mut_ptr() as u64,
++            writable: 1,
++        };
++        // A stack that is used from its end is used as a whole.
++        let used = if jit_prog.verified.version.manual_stack_frame_bump() {
++            whole_stack.len
++        } else {
++            STACK_STEP
++        };
++        let map = ser.regions.as_mut().expect("the input is split");
+         ctx.regions = [
+-            JitRegion {
+-                vaddr: MM_STACK_START,
+-                len: stack_buf.len() as u64,
+-                host_ptr: stack_buf.as_mut_ptr() as u64,
+-                writable: 1,
+-            },
++            map.watch_stack(whole_stack, used),
+             first_input_region,
+             JitRegion {
+                 vaddr: MM_HEAP_START,
+@@ -1140,6 +1146,8 @@ impl SvmEngine {
+ 
+         let custom_err = syscall_state.custom_error;
+         drop(syscall_state);
++        let map = ser.regions.as_ref().expect("the input is split");
++        stack_buf[..map.stack_used(&ctx, STACK_FRAME_SIZE * frame_mult)].fill(0);
+         self.stack_pool.push(stack_buf);
+         self.heap_pool.push(heap_buf);
+ 

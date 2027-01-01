@@ -1,0 +1,56 @@
+diff --git a/crates/lean-svm-jit/src/memory.rs b/crates/lean-svm-jit/src/memory.rs
+index 8a55df4..b303628 100644
+--- a/crates/lean-svm-jit/src/memory.rs
++++ b/crates/lean-svm-jit/src/memory.rs
+@@ -565,6 +565,8 @@ pub enum AccountFault {
+     InvalidRealloc,
+ }
+ 
++const INDEX_SHIFT: u32 = 13;
++
+ /// The stack is handed out in pieces of this size.
+ pub(crate) const STACK_STEP: u64 = 16 * 1024;
+ 
+@@ -577,6 +579,8 @@ pub(crate) const STACK_STEP: u64 = 16 * 1024;
+ #[derive(Debug, Clone)]
+ pub struct InputMap {
+     regions: Vec<InputRegion>,
++    /// For every `1 << INDEX_SHIFT` bytes of the input the region their first byte is in.
++    index: Vec<u16>,
+     host: *mut u8,
+     insns: *const [Option<Insn>],
+     fault: Option<Fault>,
+@@ -625,8 +629,17 @@ impl InputMap {
+             end = meta.data_off as u64 + reserved;
+         }
+         plain(&mut regions, end, ser.used_len as u64);
++        let mut at = 0;
++        let index = (0..=ser.used_len as u64 >> INDEX_SHIFT).map(|page| {
++            let first = MM_INPUT_START + (page << INDEX_SHIFT);
++            while regions.get(at + 1).is_some_and(|r| r.start <= first) {
++                at += 1;
++            }
++            at as u16
++        });
++        let index = index.collect();
+         let host = ser.buffer.as_mut_ptr();
+-        let map = Self { regions, host, insns, fault: None, syscall_refused: false,
++        let map = Self { regions, index, host, insns, fault: None, syscall_refused: false,
+             stack: JitRegion::default(), stack_used: 0 };
+         let first = map.window(0);
+         ser.regions = Some(map);
+@@ -660,7 +673,13 @@ impl InputMap {
+     }
+ 
+     fn find(&self, addr: u64) -> Option<usize> {
+-        self.regions.partition_point(|r| r.start <= addr).checked_sub(1)
++        let page = addr.checked_sub(MM_INPUT_START)? >> INDEX_SHIFT;
++        let mut i = *self.index.get(page as usize)? as usize;
++        // An account takes more than a page, so this ends after two steps.
++        while self.regions.get(i + 1).is_some_and(|r| r.start <= addr) {
++            i += 1;
++        }
++        Some(i)
+     }
+ 
+     fn fits(&self, index: usize, addr: u64, len: u64, store: bool) -> bool {

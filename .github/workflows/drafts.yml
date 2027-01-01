@@ -5,25 +5,24 @@ on:
 permissions:
   contents: read
 jobs:
-  profile:
+  speed:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: draft/recorded-exchange
+        with: { path: p }
+      - uses: actions/checkout@v4
+        with: { ref: draft/recorded-exchange, path: t }
       - run: |
-          grep -m1 "model name" /proc/cpuinfo
-          sudo apt-get install -y linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || true
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          grep -m1 "model name" /proc/cpuinfo; cd t
+          export CARGO_TARGET_DIR=$PWD/../target
+          t() { (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9; b=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $b ../../../run-$1); }
+          t main
+          git apply ../p/p/p-stack.patch; t stack
+          git apply ../p/p/p-recent.patch; t recent
+          git apply -R ../p/p/p-recent.patch; git apply ../p/p/p-index.patch; t index
           cd crates/lean-svm-jit
-          # the eager engine alone, more rounds, so that the samples are its own
-          sed -i 's/time!(reference, sent.tx), time!(eager, sent.tx), time!(lazy, sent.tx)/(1, sent.units), time!(eager, sent.tx), (1, sent.units)/; s/(0\.\.3).map/(0..30).map/' tests/devnet_replay.rs
-          export CARGO_PROFILE_RELEASE_DEBUG=1
-          cargo test --release --test devnet_replay --no-run 2>&1 | tee /tmp/b | tail -1
-          bin=$(sed -n 's/.*(\(.*\))$/\1/p' /tmp/b | tail -1); ls -la $bin
-          sudo apt-get install -y libc6-dbg >/dev/null 2>&1 || true
-          perf record -e cpu-clock -F 999 --call-graph dwarf,16384 -o /tmp/p.data $bin --nocapture speed 2>&1 | grep -E "ns,|transactions|samples|error" || true
-          perf record -e cpu-clock -F 2999 -o /tmp/q.data $bin --nocapture speed 2>&1 | grep -E "ns,|samples|error" || true
-          echo "## FLAT"; perf report -i /tmp/q.data --stdio --no-children --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60 | cut -c1-170
-          echo "## CALLERS"; timeout 400 perf report -i /tmp/p.data --stdio --no-children -G --percent-limit 1.2 --max-stack 12 --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' > /tmp/c || true; head -220 /tmp/c | cut -c1-170
-          echo "## ANNOTATE"; timeout 200 perf annotate -i /tmp/q.data --stdio -l '<lean_svm_jit::memory::InputMap>::access' 2>/dev/null | grep -E '^ +[0-9]+\.[0-9]+' | sort -rn > /tmp/d || true; head -40 /tmp/d | cut -c1-170
+          for r in 1 2; do for v in main stack recent index; do ../../../run-$v --nocapture --test-threads 1 $([ $r = 2 ] && echo speed) 2>&1 | grep -E "^test a_|panicked| ns," | sed "s/^/$v /"; done; done
