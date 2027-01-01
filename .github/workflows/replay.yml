@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        src: [logs]
+        src: [both]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.src != 'main'
@@ -32,8 +32,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [logs]
-        part: [0]
+        src: [both]
+        part: [0, 1, 2, 3]
     env:
       SRC: ${{ matrix.src }}
       PART: ${{ matrix.part }}

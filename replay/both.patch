@@ -382,17 +382,20 @@ index ad0e2f1..46232b3 100644
  
  // --- BN254 Fp6 / Fp12 tower & optimal Ate pairing ---
 diff --git a/crates/lean-svm-jit/src/jit.rs b/crates/lean-svm-jit/src/jit.rs
-index 0476ee9..a5f6d47 100644
+index 0476ee9..47bdf87 100644
 --- a/crates/lean-svm-jit/src/jit.rs
 +++ b/crates/lean-svm-jit/src/jit.rs
-@@ -33,6 +33,7 @@ pub const CTX_INPUT_IS_SPLIT_OFF: i32 = 3360;
+@@ -33,8 +33,9 @@ pub const CTX_INPUT_IS_SPLIT_OFF: i32 = 3360;
  pub const CTX_MISS_ADDR_OFF: i32 = 3368;
  pub const CTX_MISS_SPAN_OFF: i32 = 3376;
  pub const CTX_MISS_HOST_OFF: i32 = 3384;
 +pub const CTX_PREVIOUS_INPUT_OFF: i32 = 3392;
  
- /// `syscall_hash` of the calls that ask for another window of the input (no `u32` hash is this big).
+-/// `syscall_hash` of the calls that ask for another window of the input (no `u32` hash is this big).
++/// `syscall_hash` of the calls that ask for another part of the input or the stack (no `u32` hash is this big).
  pub const INPUT_MISS_LOAD: u64 = -1i64 as u64;
+ pub const INPUT_MISS_STORE: u64 = -2i64 as u64;
+ 
 @@ -114,15 +115,18 @@ pub struct JitContext {
      /// Precomputed `regions[0].host_ptr.wrapping_sub(regions[0].vaddr)` for statically-proven
      /// zero-branch `r10` stack-frame accesses (offset 3352; preserves all Lean offsets 0..3344).
@@ -404,7 +407,8 @@ index 0476ee9..a5f6d47 100644
 +    /// used so far, and generated code has to ask the trampoline when an access is not inside them
 +    /// ([`crate::memory::InputMap`]). 0 if they are the whole input and the whole stack.
      pub input_is_split: u64, // offset 3360
-     /// Address, span and (as the answer) host address of an access outside of `regions[1]`.
+-    /// Address, span and (as the answer) host address of an access outside of `regions[1]`.
++    /// Address, span and (as the answer) host address of an access that generated code asks about.
      /// Bits 32.. of the span name the merged accesses, see `sbpf::AccessRun::tag`.
      pub miss_addr: u64, // offset 3368
      pub miss_span: u64, // offset 3376
@@ -423,6 +427,15 @@ index 0476ee9..a5f6d47 100644
          }
      }
  }
+@@ -342,7 +347,7 @@ const CALL_CLOBBERED_REGS: [(i32, Reg); 7] = [
+     (10, Reg::Rbp),
+ ];
+ 
+-/// Ask the host for the input region of the access at `rax` with span `rcx`.
++/// Ask the host about the input or stack access at `rax` with span `rcx`.
+ ///
+ /// Expects a 16-byte aligned `rsp`, `frame` bytes below the saved `rbp`. Leaves `eax != 0` with the
+ /// flags of `test eax, eax` if the access is refused, and all guest registers as they were.
 @@ -542,10 +547,8 @@ fn emit_transfer_to_pc(mode: JitMode, e: &mut Emitter, tgt_pc: usize) {
  fn emit_push_call_frame(ver: Version, e: &mut Emitter, ret_pc: usize) {
      let bump: i32 = if ver.manual_stack_frame_bump() {
@@ -435,7 +448,208 @@ index 0476ee9..a5f6d47 100644
      };
      e.emit_all(&[
          X64Insn::Load32(Reg::Rcx, Reg::R15, CTX_CALL_DEPTH_OFF),
-@@ -1687,7 +1690,7 @@ pub struct TxWorkspaceConfig {
+@@ -987,9 +990,8 @@ fn compile_insn(ver: Version, mode: JitMode, text_vaddr: u64, pc: usize, insn: S
+                 X64Insn::SubRR64(Reg::Rax, Reg::Rcx),
+             ]);
+             e.jcc(Cond::B, LBL_TRAP_CALLX);
+-            e.emit(X64Insn::TestImm64(Reg::Rax, 7));
+-            e.jcc(Cond::Ne, LBL_TRAP_CALLX);
+             e.emit_all(&[
++                // Rounds an address inside an instruction down to its start, as Agave does.
+                 X64Insn::ShrImm64(Reg::Rax, 3),
+                 X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_NUM_SLOTS_OFF),
+                 X64Insn::CmpRR64(Reg::Rax, Reg::Rcx),
+@@ -1467,103 +1469,102 @@ impl JitProgram {
+         ctx: &mut JitContext,
+         trampoline: unsafe extern "C" fn(u64) -> u32,
+     ) -> Result<ExitCode, x64::HardwareTrap> {
+-        match self.mode {
+-            JitMode::Eager => {
+-                let unit = self.eager_unit.as_ref().expect("eager unit present");
+-                unit.execute(ctx, trampoline)?;
+-                Ok(ExitCode::from_u32(ctx.exit_code))
++        let mut cur_pc = self.verified.entry_pc;
++        if let Some(unit) = &self.eager_unit {
++            unit.execute(ctx, trampoline)?;
++            if ctx.exit_code as i32 != EXIT_CODE_CONTINUE {
++                return Ok(ExitCode::from_u32(ctx.exit_code));
+             }
+-            JitMode::OnTheFly => {
+-                #[cfg(all(target_arch = "x86_64", unix))]
+-                {
+-                    ctx.trampoline_ptr = trampoline as usize as u64;
+-                    ctx.stack_bias = ctx.regions[0].host_ptr.wrapping_sub(ctx.regions[0].vaddr);
+-                    ctx.num_slots = self.verified.num_slots as u64;
+-
+-                    let mut cur_pc = self.verified.entry_pc;
+-                    loop {
+-                        if cur_pc >= self.verified.num_slots {
+-                            ctx.exit_code = ExitCode::ExecutionOverrun as u32;
+-                            return Ok(ExitCode::ExecutionOverrun);
+-                        }
+-                        let (tramp_addr, body_addr, callx_ptr) = {
+-                            let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
+-                            match st.engine.get_or_compile(&self.verified, cur_pc) {
+-                                Ok((ta, ba, cp, n_new)) => {
+-                                    if n_new > 0 {
+-                                        self.blocks_compiled
+-                                            .fetch_add(n_new, std::sync::atomic::Ordering::Relaxed);
+-                                    }
+-                                    st.engine.enter_frame();
+-                                    (ta, ba, cp)
+-                                }
+-                                Err(code) => {
+-                                    ctx.exit_code = code as u32;
+-                                    return Ok(code);
+-                                }
+-                            }
+-                        };
+-                        struct LazyFrameGuard<'a>(&'a std::sync::Mutex<LazyJitState>);
+-                        impl Drop for LazyFrameGuard<'_> {
+-                            fn drop(&mut self) {
+-                                let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+-                                st.engine.exit_frame();
++            // A `callx` into the middle of a block: the rest of the run is compiled as it comes.
++            cur_pc = ctx.next_pc as usize;
++        }
++        #[cfg(all(target_arch = "x86_64", unix))]
++        {
++            ctx.trampoline_ptr = trampoline as usize as u64;
++            ctx.stack_bias = ctx.regions[0].host_ptr.wrapping_sub(ctx.regions[0].vaddr);
++            ctx.num_slots = self.verified.num_slots as u64;
++            self.lazy.lock().unwrap_or_else(|e| e.into_inner()).engine.reserve(self.verified.num_slots);
++
++            loop {
++                if cur_pc >= self.verified.num_slots {
++                    ctx.exit_code = ExitCode::ExecutionOverrun as u32;
++                    return Ok(ExitCode::ExecutionOverrun);
++                }
++                let (tramp_addr, body_addr, callx_ptr) = {
++                    let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
++                    match st.engine.get_or_compile(&self.verified, cur_pc) {
++                        Ok((ta, ba, cp, n_new)) => {
++                            if n_new > 0 {
++                                self.blocks_compiled
++                                    .fetch_add(n_new, std::sync::atomic::Ordering::Relaxed);
+                             }
++                            st.engine.enter_frame();
++                            (ta, ba, cp)
+                         }
+-
+-                        ctx.callx_table = callx_ptr;
+-                        {
+-                            let _frame_guard = LazyFrameGuard(&self.lazy);
+-                            x64::DualMappedLazyArena::call_trampoline(
+-                                tramp_addr,
+-                                ctx as *mut JitContext as *mut u8,
+-                                body_addr,
+-                            );
+-                        }
+-                        if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
+-                            cur_pc = ctx.next_pc as usize;
+-                            continue;
++                        Err(code) => {
++                            ctx.exit_code = code as u32;
++                            return Ok(code);
+                         }
+-                        return Ok(ExitCode::from_u32(ctx.exit_code));
++                    }
++                };
++                struct LazyFrameGuard<'a>(&'a std::sync::Mutex<LazyJitState>);
++                impl Drop for LazyFrameGuard<'_> {
++                    fn drop(&mut self) {
++                        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
++                        st.engine.exit_frame();
+                     }
+                 }
+-                #[cfg(not(all(target_arch = "x86_64", unix)))]
++
++                ctx.callx_table = callx_ptr;
+                 {
+-                    let mut cur_pc = self.verified.entry_pc;
+-                    loop {
+-                        if cur_pc >= self.verified.num_slots {
+-                            ctx.exit_code = ExitCode::ExecutionOverrun as u32;
+-                            return Ok(ExitCode::ExecutionOverrun);
+-                        }
+-                        let unit = {
+-                            let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
+-                            if let Some(u) = st.lazy_traces.get(&cur_pc) {
+-                                std::sync::Arc::clone(u)
+-                            } else {
+-                                let trace = crate::opt_jit::compile_trace_at(&self.verified, cur_pc);
+-                                let Some((bytes, blocks)) = trace else {
+-                                    ctx.exit_code = ExitCode::InvalidCallTarget as u32;
+-                                    return Ok(ExitCode::InvalidCallTarget);
+-                                };
+-                                // Every other trace is entered from this loop.
+-                                let asm = AssembledCode { bytes, pc_offsets: vec![None; self.verified.num_slots] };
+-                                let u = std::sync::Arc::new(
+-                                    CompiledUnit::from_assembled(asm).expect("lazy unit creation"),
+-                                );
+-                                st.lazy_traces.insert(cur_pc, std::sync::Arc::clone(&u));
+-                                self.blocks_compiled
+-                                    .fetch_add(blocks, std::sync::atomic::Ordering::Relaxed);
+-                                u
+-                            }
++                    let _frame_guard = LazyFrameGuard(&self.lazy);
++                    x64::DualMappedLazyArena::call_trampoline(
++                        tramp_addr,
++                        ctx as *mut JitContext as *mut u8,
++                        body_addr,
++                    );
++                }
++                if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
++                    cur_pc = ctx.next_pc as usize;
++                    continue;
++                }
++                return Ok(ExitCode::from_u32(ctx.exit_code));
++            }
++        }
++        #[cfg(not(all(target_arch = "x86_64", unix)))]
++        {
++            loop {
++                if cur_pc >= self.verified.num_slots {
++                    ctx.exit_code = ExitCode::ExecutionOverrun as u32;
++                    return Ok(ExitCode::ExecutionOverrun);
++                }
++                let unit = {
++                    let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
++                    if let Some(u) = st.lazy_traces.get(&cur_pc) {
++                        std::sync::Arc::clone(u)
++                    } else {
++                        let trace = crate::opt_jit::compile_trace_at(&self.verified, cur_pc);
++                        let Some((bytes, blocks)) = trace else {
++                            ctx.exit_code = ExitCode::InvalidCallTarget as u32;
++                            return Ok(ExitCode::InvalidCallTarget);
+                         };
+-                        unit.execute(ctx, trampoline)?;
+-                        if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
+-                            cur_pc = ctx.next_pc as usize;
+-                            continue;
+-                        }
+-                        return Ok(ExitCode::from_u32(ctx.exit_code));
++                        // Every other trace is entered from this loop.
++                        let asm = AssembledCode { bytes, pc_offsets: vec![None; self.verified.num_slots] };
++                        let u = std::sync::Arc::new(
++                            CompiledUnit::from_assembled(asm).expect("lazy unit creation"),
++                        );
++                        st.lazy_traces.insert(cur_pc, std::sync::Arc::clone(&u));
++                        self.blocks_compiled
++                            .fetch_add(blocks, std::sync::atomic::Ordering::Relaxed);
++                        u
+                     }
++                };
++                unit.execute(ctx, trampoline)?;
++                if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
++                    cur_pc = ctx.next_pc as usize;
++                    continue;
+                 }
++                return Ok(ExitCode::from_u32(ctx.exit_code));
+             }
+         }
+     }
+@@ -1687,7 +1688,7 @@ pub struct TxWorkspaceConfig {
  impl Default for TxWorkspaceConfig {
      fn default() -> Self {
          Self {
@@ -445,10 +659,10 @@ index 0476ee9..a5f6d47 100644
              input_bytes: 64 * 1024,         // 64 KiB serialized input slab
              code_arena_bytes: 2 * 1024 * 1024, // 2 MiB single upfront W^X mmap
 diff --git a/crates/lean-svm-jit/src/memory.rs b/crates/lean-svm-jit/src/memory.rs
-index 9e951c3..27101a8 100644
+index 9e951c3..d370c01 100644
 --- a/crates/lean-svm-jit/src/memory.rs
 +++ b/crates/lean-svm-jit/src/memory.rs
-@@ -565,6 +565,9 @@ pub enum AccountFault {
+@@ -565,12 +565,17 @@ pub enum AccountFault {
      InvalidRealloc,
  }
  
@@ -458,17 +672,25 @@ index 9e951c3..27101a8 100644
  /// The regions of a program's input (SIMD-0460, `virtual_address_space_adjustments`).
  ///
  /// The data of every account is a region that is as long as the data, and is writable only if the
-@@ -579,6 +582,9 @@ pub struct InputMap {
+ /// program may change it. An access has to be inside one region. A store behind the data of a
+ /// changeable account, but inside its 10 KiB of room to grow, makes the region longer, also when a
+ /// syscall does it.
++///
++/// It also keeps how much of the stack is in use, see [`Self::watch_stack`].
+ #[derive(Debug, Clone)]
+ pub struct InputMap {
+     regions: Vec<InputRegion>,
+@@ -579,6 +584,9 @@ pub struct InputMap {
      fault: Option<Fault>,
      /// Whether a syscall ended the program.
      syscall_refused: bool,
-+    /// The whole stack, and how much of it checked accesses have used.
++    /// The whole stack, and how much of it checked accesses may have used.
 +    stack: JitRegion,
-+    stack_used: u64,
++    stack_open: u64,
  }
  
  fn may_change_data(program_id: &[u8; 32], meta: &SerializedAccountMeta, owner: &[u8; 32]) -> bool {
-@@ -620,12 +626,46 @@ impl InputMap {
+@@ -620,12 +628,46 @@ impl InputMap {
          }
          plain(&mut regions, end, ser.used_len as u64);
          let host = ser.buffer.as_mut_ptr();
@@ -480,7 +702,7 @@ index 9e951c3..27101a8 100644
 +            fault: None,
 +            syscall_refused: false,
 +            stack: JitRegion::default(),
-+            stack_used: 0,
++            stack_open: 0,
 +        };
          let first = map.window(0);
          ser.regions = Some(map);
@@ -490,7 +712,7 @@ index 9e951c3..27101a8 100644
 +    /// Hands out `stack` as the program uses it, `used` bytes at first. Returns the region for these.
 +    pub(crate) fn watch_stack(&mut self, stack: JitRegion, used: u64) -> JitRegion {
 +        self.stack = stack;
-+        self.stack_used = used;
++        self.stack_open = used;
 +        JitRegion { len: used, ..stack }
 +    }
 +
@@ -500,15 +722,15 @@ index 9e951c3..27101a8 100644
 +    /// and not checked. Each call has left a frame pointer in `ctx.frames`.
 +    pub(crate) fn stack_used(&self, ctx: &JitContext, frame: usize) -> usize {
 +        let calls = ctx.frames.iter().rposition(|f| f.saved_r10 != 0).map_or(0, |i| i + 1);
-+        ((calls + 1) * frame).max(self.stack_used as usize).min(self.stack.len as usize)
++        ((calls + 1) * frame).max(self.stack_open as usize).min(self.stack.len as usize)
 +    }
 +
 +    /// The host address of a stack access.
 +    fn stack_at(&mut self, addr: u64, len: u64) -> Option<u64> {
 +        let off = addr.checked_sub(self.stack.vaddr)?;
 +        let end = off.checked_add(len).filter(|end| *end <= self.stack.len)?;
-+        if end > self.stack_used {
-+            self.stack_used = end.next_multiple_of(STACK_STEP).min(self.stack.len);
++        if end > self.stack_open {
++            self.stack_open = end.next_multiple_of(STACK_STEP).min(self.stack.len);
 +        }
 +        Some(self.stack.host_ptr + off)
 +    }
@@ -516,7 +738,7 @@ index 9e951c3..27101a8 100644
      fn find(&self, addr: u64) -> Option<usize> {
          self.regions.partition_point(|r| r.start <= addr).checked_sub(1)
      }
-@@ -669,11 +709,18 @@ impl InputMap {
+@@ -669,11 +711,18 @@ impl InputMap {
          }
      }
  
@@ -531,14 +753,14 @@ index 9e951c3..27101a8 100644
          let (addr, span, tag) = (ctx.miss_addr, ctx.miss_span as u32, (ctx.miss_span >> 32) as u32);
 +        if addr >> 32 == MM_STACK_START >> 32 {
 +            let Some(host) = self.stack_at(addr, span as u64) else { return false };
-+            ctx.regions[0].len = self.stack_used;
++            ctx.regions[0].len = self.stack_open;
 +            ctx.miss_host = host;
 +            return true;
 +        }
          let current = if tag == 0 {
              self.access(addr, span as u64, store)
          } else {
-@@ -683,7 +730,7 @@ impl InputMap {
+@@ -683,7 +732,7 @@ impl InputMap {
                  .try_fold(0, |_, (off, len)| self.access(addr.wrapping_add(off), len, store))
          };
          let Some(current) = current else { return false };
@@ -547,11 +769,11 @@ index 9e951c3..27101a8 100644
          ctx.miss_host = self.host_at(addr);
          true
      }
-@@ -758,6 +805,14 @@ fn translate_guest(ctx: &JitContext, vaddr: u64, len: usize, write: bool) -> Opt
+@@ -758,6 +807,14 @@ fn translate_guest(ctx: &JitContext, vaddr: u64, len: usize, write: bool) -> Opt
          // `regions[1]` may now be shorter than its region, but never longer.
          return map.access(vaddr, len, write).map(|_| map.host_at(vaddr));
      }
-+    if let Some(map) = map.as_mut().filter(|_| vaddr >> 32 == MM_STACK_START >> 32) {
++    if let Some(map) = map.as_mut().filter(|m| m.stack.len != 0 && vaddr >> 32 == MM_STACK_START >> 32) {
 +        // Nor is `regions[0]` longer than what is used.
 +        let host = map.stack_at(vaddr, len);
 +        if host.is_none() {
@@ -563,7 +785,7 @@ index 9e951c3..27101a8 100644
      let hit = regions.iter().enumerate().find(|(i, r)| {
          // With a map, `regions[1]` is only a part of the input.
 diff --git a/crates/lean-svm-jit/src/opt_jit.rs b/crates/lean-svm-jit/src/opt_jit.rs
-index b7de6df..44b3b43 100644
+index b7de6df..bea9ada 100644
 --- a/crates/lean-svm-jit/src/opt_jit.rs
 +++ b/crates/lean-svm-jit/src/opt_jit.rs
 @@ -34,7 +34,8 @@ use std::collections::HashMap;
@@ -576,7 +798,12 @@ index b7de6df..44b3b43 100644
      FRAME_STRIDE, MAX_CALL_DEPTH, REGION_STRIDE,
  };
  use crate::memory::{MM_HEAP_START, MM_INPUT_START, MM_STACK_START, STACK_FRAME_SIZE};
-@@ -281,13 +282,18 @@ fn emit_prologue(e: &mut OptEmitter) {
+@@ -277,17 +278,22 @@ fn emit_prologue(e: &mut OptEmitter) {
+ /// ([`crate::sbpf::AccessRun::tag`]).
+ /// Output: `rcx = host_ptr(rax)` (clobbers only `rax`/`rcx`/`rdx`; 0 guest regs touched).
+ /// Dispatches directly by 4 GiB Solana virtual address slot (`4=Input`, `2=Stack`, `3=Heap`,
+-/// `0..2=Rodata` for reads) — ZERO region loop and ZERO miss restores!
++/// `0..2=Rodata` for reads) — ZERO region loop!
  /// On out-of-bounds / RO-write fault: discards the 8-byte leaf return address via `pop rdx`
  /// and jumps to `LBL_TRAP_ACCESS`.
  ///
@@ -650,7 +877,76 @@ index b7de6df..44b3b43 100644
      };
      e.emit_all(&[
          X64Insn::Load32(Reg::Rcx, Reg::R15, CTX_CALL_DEPTH_OFF),
-@@ -1753,7 +1763,7 @@ impl Default for ReplayBatchConfig {
+@@ -1349,9 +1359,8 @@ fn compile_block_opt<A: BodyAddrLookup + ?Sized>(
+                     X64Insn::SubRR64(Reg::Rax, Reg::Rcx),
+                 ]);
+                 e.jcc(Cond::B, LBL_TRAP_CALLX);
+-                e.emit(X64Insn::TestImm64(Reg::Rax, 7));
+-                e.jcc(Cond::Ne, LBL_TRAP_CALLX);
+                 e.emit_all(&[
++                    // Rounds an address inside an instruction down to its start, as Agave does.
+                     X64Insn::ShrImm64(Reg::Rax, 3),
+                     X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_NUM_SLOTS_OFF),
+                     X64Insn::CmpRR64(Reg::Rax, Reg::Rcx),
+@@ -1359,37 +1368,26 @@ fn compile_block_opt<A: BodyAddrLookup + ?Sized>(
+                 e.jcc(Cond::Ae, LBL_TRAP_CALLX);
+                 e.emit(X64Insn::Store64(Reg::R15, Reg::Rax, CTX_NEXT_PC_OFF));
+                 emit_push_call_frame(ver, e, next_pc);
+-                if eager_mode {
+-                    e.emit_all(&[
+-                        X64Insn::Load64(Reg::Rax, Reg::R15, CTX_NEXT_PC_OFF),
+-                        X64Insn::ShlImm64(Reg::Rax, 3),
+-                        X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_CALLX_TBL_OFF),
+-                        X64Insn::AddRR64(Reg::Rcx, Reg::Rax),
+-                        X64Insn::Load64(Reg::Rax, Reg::Rcx, 0),
+-                        X64Insn::TestRR64(Reg::Rax, Reg::Rax),
+-                    ]);
+-                    e.jcc(Cond::E, LBL_TRAP_CALLX);
+-                    e.emit(X64Insn::JmpReg(Reg::Rax));
+-                } else {
+-                    let miss_lbl = e.fresh_label();
+-                    e.emit_all(&[
+-                        X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_CALLX_TBL_OFF),
+-                        X64Insn::TestRR64(Reg::Rcx, Reg::Rcx),
+-                    ]);
+-                    e.jcc(Cond::E, miss_lbl);
+-                    e.emit_all(&[
+-                        X64Insn::Load64(Reg::Rax, Reg::R15, CTX_NEXT_PC_OFF),
+-                        X64Insn::ShlImm64(Reg::Rax, 3),
+-                        X64Insn::AddRR64(Reg::Rcx, Reg::Rax),
+-                        X64Insn::Load64(Reg::Rax, Reg::Rcx, 0),
+-                        X64Insn::TestRR64(Reg::Rax, Reg::Rax),
+-                    ]);
+-                    e.jcc(Cond::E, miss_lbl);
+-                    e.emit(X64Insn::JmpReg(Reg::Rax));
+-                    e.label(miss_lbl);
+-                    e.emit(X64Insn::StoreMemImm32(Reg::R15, CTX_EXIT_CODE_OFF, EXIT_CODE_CONTINUE));
+-                    e.jmp(LBL_EPILOGUE);
+-                }
++                // There is code for the target if it was compiled already, in eager mode if it is the
++                // first instruction of a block. Otherwise the host goes on from there.
++                let miss_lbl = e.fresh_label();
++                e.emit_all(&[
++                    X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_CALLX_TBL_OFF),
++                    X64Insn::TestRR64(Reg::Rcx, Reg::Rcx),
++                ]);
++                e.jcc(Cond::E, miss_lbl);
++                e.emit_all(&[
++                    X64Insn::Load64(Reg::Rax, Reg::R15, CTX_NEXT_PC_OFF),
++                    X64Insn::ShlImm64(Reg::Rax, 3),
++                    X64Insn::AddRR64(Reg::Rcx, Reg::Rax),
++                    X64Insn::Load64(Reg::Rax, Reg::Rcx, 0),
++                    X64Insn::TestRR64(Reg::Rax, Reg::Rax),
++                ]);
++                e.jcc(Cond::E, miss_lbl);
++                e.emit(X64Insn::JmpReg(Reg::Rax));
++                e.label(miss_lbl);
++                e.emit(X64Insn::StoreMemImm32(Reg::R15, CTX_EXIT_CODE_OFF, EXIT_CODE_CONTINUE));
++                e.jmp(LBL_EPILOGUE);
+             }
+             SbpfInsn::Exit => {
+                 let pop_lbl = e.fresh_label();
+@@ -1753,7 +1751,7 @@ impl Default for ReplayBatchConfig {
      fn default() -> Self {
          Self {
              code_arena_bytes: 16 * 1024 * 1024, // 16 MiB single upfront W^X mmap
@@ -659,7 +955,7 @@ index b7de6df..44b3b43 100644
              heap_bytes: 32 * 1024,              // 32 KiB Solana heap
              input_bytes: 128 * 1024,            // 128 KiB serialized input slab
              max_backpatches_per_program: 8_192,
-@@ -2027,8 +2037,7 @@ impl ReplayBatchCache {
+@@ -2027,8 +2025,7 @@ impl ReplayBatchCache {
          }
  
          let ver = self.programs[slot].verified.version;
@@ -669,7 +965,7 @@ index b7de6df..44b3b43 100644
          if req_stack > self.stack_buf.len() {
              return Err(x64::HardwareTrap::StackFault(0));
          }
-@@ -2282,7 +2291,7 @@ pub enum FixedBatchError {
+@@ -2282,7 +2279,7 @@ pub enum FixedBatchError {
      InputExceedsFixedSlab,
      /// `prog.num_slots + 2 > cfg.pc_table_pool_slots`.
      ProgramExceedsPcPool,
@@ -678,7 +974,7 @@ index b7de6df..44b3b43 100644
      StackExceedsFixedSlab,
      /// Underlying x86-64 hardware trap (never triggered on verified bytecode).
      HardwareTrap(x64::HardwareTrap),
-@@ -2307,7 +2316,7 @@ pub struct FixedBatchConfig {
+@@ -2307,7 +2304,7 @@ pub struct FixedBatchConfig {
      pub backpatch_pool_cap: usize,
      /// Single upfront W^X executable code arena (`FixedNativeArena`, 1 `mmap` total).
      pub code_arena_bytes: usize,
@@ -687,7 +983,7 @@ index b7de6df..44b3b43 100644
      pub stack_bytes: usize,
      /// Fixed guest heap slab (`32 KiB` default, up to `256 KiB`).
      pub heap_bytes: usize,
-@@ -2323,7 +2332,7 @@ impl Default for FixedBatchConfig {
+@@ -2323,7 +2320,7 @@ impl Default for FixedBatchConfig {
              dirty_pool_cap: 65_536,             // 512 KiB fixed dirty-pc pool
              backpatch_pool_cap: 32_768,         // 512 KiB fixed backpatch pool
              code_arena_bytes: 16 * 1024 * 1024, // 16 MiB fixed W^X arena (1 mmap)
@@ -696,7 +992,7 @@ index b7de6df..44b3b43 100644
              heap_bytes: 32 * 1024,              // 32 KiB
              input_bytes: 128 * 1024,            // 128 KiB
          }
-@@ -2717,8 +2726,7 @@ impl FixedBatchJitCache {
+@@ -2717,8 +2714,7 @@ impl FixedBatchJitCache {
          if input_len > self.input_buf.len() {
              return Err(FixedBatchError::InputExceedsFixedSlab);
          }
@@ -706,6 +1002,20 @@ index b7de6df..44b3b43 100644
          if req_stack > self.stack_buf.len() {
              return Err(FixedBatchError::StackExceedsFixedSlab);
          }
+@@ -3160,6 +3156,13 @@ impl LazyProgramEngine {
+         }
+     }
+ 
++    /// Makes room for a program of `num_slots`, which an eager one needs only if it gets here.
++    pub(crate) fn reserve(&mut self, num_slots: usize) {
++        if self.body_addrs.len() < num_slots + 2 {
++            self.body_addrs = (0..num_slots + 2).map(|_| Default::default()).collect();
++        }
++    }
++
+     pub(crate) fn enter_frame(&mut self) {
+         self.active_depth += 1;
+     }
 diff --git a/crates/lean-svm-jit/src/runtime.rs b/crates/lean-svm-jit/src/runtime.rs
 index ac4dbc6..6cd8c48 100644
 --- a/crates/lean-svm-jit/src/runtime.rs
