@@ -34,7 +34,8 @@ use std::collections::HashMap;
 use crate::jit::{
     input_miss_call, map_reg, ExitCode, JitContext, JitRegion, CTX_CALLX_TBL_OFF,
     CTX_CALL_DEPTH_OFF, CTX_CU_OFF, CTX_EXIT_CODE_OFF, CTX_FRAMES_OFF, CTX_INPUT_IS_SPLIT_OFF,
-    CTX_NEXT_PC_OFF, CTX_NUM_SLOTS_OFF, CTX_REGIONS_OFF, CTX_REGS_OFF, CTX_STACK_BIAS_OFF, CTX_SYSCALL_OFF, CTX_TRAMPOLINE_OFF, EXIT_CODE_CONTINUE,
+    CTX_NEXT_PC_OFF, CTX_NUM_SLOTS_OFF, CTX_PREVIOUS_INPUT_OFF,
+    CTX_REGIONS_OFF, CTX_REGS_OFF, CTX_STACK_BIAS_OFF, CTX_SYSCALL_OFF, CTX_TRAMPOLINE_OFF, EXIT_CODE_CONTINUE,
     FRAME_STRIDE, MAX_CALL_DEPTH, REGION_STRIDE,
 };
 use crate::memory::{MM_HEAP_START, MM_INPUT_START, MM_STACK_START, STACK_FRAME_SIZE};
@@ -281,13 +282,18 @@ fn emit_prologue(e: &mut OptEmitter) {
 /// On out-of-bounds / RO-write fault: discards the 8-byte leaf return address via `pop rdx`
 /// and jumps to `LBL_TRAP_ACCESS`.
 ///
-/// Region 1 is the input region used last. An access that is not inside it goes to the host, which
-/// makes the right region current ([`crate::memory::InputMap`]) or refuses.
+/// Region 1 is the input region used last, and region 0 the part of the stack used so far. An access
+/// that is not inside them, or the input region used before, goes to the host, which makes the right
+/// region current or the stack longer ([`crate::memory::InputMap`]), or refuses.
 fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
     e.label(if is_store { LBL_HELPER_MEM_WRITE } else { LBL_HELPER_MEM_READ });
     let trap_lbl = e.fresh_label();
     let miss_lbl = e.fresh_label();
+    let stack_miss_lbl = e.fresh_label();
+    let ask_lbl = e.fresh_label();
     let r_input_lbl = e.fresh_label();
+    let not_last_lbl = e.fresh_label();
+    let r_previous_lbl = e.fresh_label();
     let r_stack_lbl = e.fresh_label();
     let r_heap_lbl = e.fresh_label();
     let r_rodata_lbl = e.fresh_label();
@@ -311,9 +317,7 @@ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
     e.emit(X64Insn::PopReg(Reg::Rdx));
     e.jmp(LBL_TRAP_ACCESS);
 
-    let emit_single_region = |e: &mut OptEmitter, lbl: usize, r_idx: usize| {
-        let r_off = CTX_REGIONS_OFF + (r_idx as i32) * REGION_STRIDE;
-        let trap_lbl = if r_idx == 1 { miss_lbl } else { trap_lbl };
+    let emit_single_region = |e: &mut OptEmitter, lbl: usize, r_off: i32, trap_lbl: usize| {
         e.label(lbl);
         e.emit_all(&[
             X64Insn::Load64(Reg::Rdx, Reg::R15, r_off),
@@ -344,16 +348,24 @@ fn emit_mem_helper(e: &mut OptEmitter, is_store: bool) {
         ]);
     };
 
-    emit_single_region(e, r_input_lbl, 1);
-    emit_single_region(e, r_stack_lbl, 0);
-    emit_single_region(e, r_heap_lbl, 2);
+    let region = |r_idx: i32| CTX_REGIONS_OFF + r_idx * REGION_STRIDE;
+    emit_single_region(e, r_input_lbl, region(1), not_last_lbl);
+    e.label(not_last_lbl);
+    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, region(1)));
+    emit_single_region(e, r_previous_lbl, CTX_PREVIOUS_INPUT_OFF, miss_lbl);
+    emit_single_region(e, r_stack_lbl, region(0), stack_miss_lbl);
+    emit_single_region(e, r_heap_lbl, region(2), trap_lbl);
     if !is_store {
-        emit_single_region(e, r_rodata_lbl, 3);
+        emit_single_region(e, r_rodata_lbl, region(3), trap_lbl);
     }
 
+    e.label(stack_miss_lbl);
+    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF));
+    e.jmp(ask_lbl);
     e.label(miss_lbl);
+    e.emit(X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_PREVIOUS_INPUT_OFF));
+    e.label(ask_lbl);
     e.emit_all(&[
-        X64Insn::AddRegMem64(Reg::Rax, Reg::R15, CTX_REGIONS_OFF + REGION_STRIDE),
         X64Insn::Load64(Reg::Rdx, Reg::R15, CTX_INPUT_IS_SPLIT_OFF),
         X64Insn::TestRR64(Reg::Rdx, Reg::Rdx),
     ]);

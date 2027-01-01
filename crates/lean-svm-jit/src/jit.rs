@@ -33,6 +33,7 @@ pub const CTX_INPUT_IS_SPLIT_OFF: i32 = 3360;
 pub const CTX_MISS_ADDR_OFF: i32 = 3368;
 pub const CTX_MISS_SPAN_OFF: i32 = 3376;
 pub const CTX_MISS_HOST_OFF: i32 = 3384;
+pub const CTX_PREVIOUS_INPUT_OFF: i32 = 3392;
 
 /// `syscall_hash` of the calls that ask for another window of the input (no `u32` hash is this big).
 pub const INPUT_MISS_LOAD: u64 = -1i64 as u64;
@@ -114,15 +115,18 @@ pub struct JitContext {
     /// Precomputed `regions[0].host_ptr.wrapping_sub(regions[0].vaddr)` for statically-proven
     /// zero-branch `r10` stack-frame accesses (offset 3352; preserves all Lean offsets 0..3344).
     pub stack_bias: u64,
-    /// 1 if `regions[1]` is only the input region used last, and generated code has to ask the
-    /// trampoline for the right one when an access is not inside it ([`crate::memory::InputMap`]).
-    /// 0 if `regions[1]` is the whole input.
+    /// 1 if `regions[1]` is only the input region used last and `regions[0]` the part of the stack
+    /// used so far, and generated code has to ask the trampoline when an access is not inside them
+    /// ([`crate::memory::InputMap`]). 0 if they are the whole input and the whole stack.
     pub input_is_split: u64, // offset 3360
     /// Address, span and (as the answer) host address of an access outside of `regions[1]`.
     /// Bits 32.. of the span name the merged accesses, see `sbpf::AccessRun::tag`.
     pub miss_addr: u64, // offset 3368
     pub miss_span: u64, // offset 3376
     pub miss_host: u64, // offset 3384
+    /// The input region that was `regions[1]` before, if the input is split. Programs go back and
+    /// forth between two accounts a lot, and generated code finds both without asking.
+    pub previous_input: JitRegion, // offset 3392
 }
 
 impl Default for JitContext {
@@ -145,6 +149,7 @@ impl Default for JitContext {
             miss_addr: 0,
             miss_span: 0,
             miss_host: 0,
+            previous_input: JitRegion::default(),
         }
     }
 }
