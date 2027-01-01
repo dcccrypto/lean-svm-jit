@@ -1,0 +1,32 @@
+name: mt
+on: { push: { branches: [runs], paths: ["mt/epoch"] } }
+permissions: { contents: read }
+jobs:
+  build:
+    strategy: { fail-fast: false, matrix: { name: [main, ctl] } }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone -q https://github.com/aeyakovenko/lean-svm-jit mt/repo && git -C mt/repo checkout -q 3fadd19 && python3 mt/patch.py mt/repo ${{ matrix.name }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: mt/fuzz, key: "mt-${{ matrix.name }}" }
+      - run: cd mt/fuzz && cargo build --release 2>&1 | tail -30
+      - uses: actions/upload-artifact@v4
+        with: { name: "bin-${{ matrix.name }}", path: mt/fuzz/target/release/jd, retention-days: 3 }
+  run:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix: { name: [main], part: [real, many, gen, caches, one], include: [ { name: ctl, part: real }, { name: ctl, part: many } ] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "bin-${{ matrix.name }}" }
+      - run: chmod +x jd && ./mt/run.sh ${{ matrix.name }} ${{ matrix.part }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "res-${{ matrix.name }}-${{ matrix.part }}", path: res.cms, retention-days: 14 }
