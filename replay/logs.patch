@@ -1,28 +1,13 @@
 --- a/crates/lean-svm-jit/src/runtime.rs
 +++ b/crates/lean-svm-jit/src/runtime.rs
-@@ -159,9 +159,93 @@
+@@ -159,7 +159,98 @@
              26 => Self::Builtin(BuiltinError::IncorrectAuthority),
              _ => Self::InvalidError,
          }
 +    }
-+
-+    /// Errors of the VM or a syscall that are no `InstructionError` of Agave's.
-+    fn is_program_fault(&self) -> bool {
-+        matches!(
-+            self,
-+            Self::OutOfCompute
-+                | Self::DivByZeroOrOverflow
-+                | Self::AccessViolation
-+                | Self::InvalidCallTarget
-+                | Self::ExecutionOverrun
-+                | Self::SyscallAbort
-+                | Self::CopyOverlapping
-+        )
-+    }
 +}
 +
-+/// The text after `Program <id> failed: `, as Agave writes it. Faults inside the VM have their address or program
-+/// counter in Agave's text; here only the kind of fault is known.
++/// The text of Agave's `InstructionError`. The program with a fault of its own has another one, see [`Fault`].
 +impl std::fmt::Display for ExecError {
 +    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +        use BuiltinError::*;
@@ -58,12 +43,8 @@
 +                IncorrectAuthority => "Incorrect authority provided",
 +            },
 +            Self::InvalidError => "program returned invalid error code",
-+            Self::UnsupportedProgramId => "Unsupported program id",
-+            Self::OutOfCompute => "exceeded CUs meter at BPF instruction",
-+            Self::DivByZeroOrOverflow => "divide by zero at BPF instruction",
-+            Self::AccessViolation => "Access violation",
-+            Self::InvalidCallTarget => "callx attempted to call outside of the text segment",
-+            Self::ExecutionOverrun => "attempted to execute past the end of the text segment at BPF instruction",
++            Self::UnsupportedProgramId | Self::ProgramNotFound => "Unsupported program id",
++            Self::OutOfCompute => "Computational budget exceeded",
 +            Self::CallDepthExceeded => "Cross-program invocation call depth too deep",
 +            Self::PrivilegeEscalation => "Cross-program invocation with unauthorized signer or writable account",
 +            Self::ReentrancyNotAllowed => "Cross-program invocation reentrancy not allowed for this instruction",
@@ -72,15 +53,41 @@
 +            Self::ExternalAccountDataModified => "instruction modified data of an account it does not own",
 +            Self::ReadonlyLamportChange => "instruction changed the balance of a read-only account",
 +            Self::ReadonlyDataModified => "instruction modified data of a read-only account",
-+            Self::SyscallAbort => "SBF program panicked",
++            Self::DivByZeroOrOverflow
++            | Self::AccessViolation
++            | Self::InvalidCallTarget
++            | Self::ExecutionOverrun
++            | Self::SyscallAbort
++            | Self::CopyOverlapping => "Program failed to complete",
 +            Self::MissingAccount => "An account required by the instruction is missing",
-+            Self::CopyOverlapping => "Overlapping copy",
-+            Self::RuntimeViolation(what) => what,
++            Self::RuntimeViolation(what) => match *what {
++                "ReadonlyLamportChange" => return Self::ReadonlyLamportChange.fmt(f),
++                "ExternalAccountLamportSpend" => return Self::ExternalAccountLamportSpend.fmt(f),
++                "ReadonlyDataModified" => return Self::ReadonlyDataModified.fmt(f),
++                "ExternalAccountDataModified" => return Self::ExternalAccountDataModified.fmt(f),
++                "ModifiedProgramId" => return Self::ModifiedProgramId.fmt(f),
++                "UnbalancedInstruction" => {
++                    "sum of account balances before and after instruction do not match"
++                }
++                what if what.starts_with("InvalidRealloc") => return Self::Builtin(InvalidRealloc).fmt(f),
++                what => what,
++            },
 +            other => return write!(f, "{other:?}"),
 +        })
      }
- }
- 
++}
++
++/// A fault of the VM or of a syscall. Agave gives its text to the program that has it; for the programs that called it,
++/// it only "failed to complete".
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Fault {
++    None,
++    /// The lamports are summed up when the program has already succeeded.
++    Unbalanced,
++    New(&'static str),
++    Named,
++}
++
 +/// An instruction that a program invoked, with the accounts and data it was given.
 +#[derive(Debug, Clone, PartialEq, Eq)]
 +pub struct InnerInvocation {
@@ -89,41 +96,35 @@
 +    pub program_id: [u8; 32],
 +    pub accounts: Vec<[u8; 32]>,
 +    pub data: Vec<u8>,
-+}
-+
+ }
+ 
  /// Solana account rent state for Agave-parity transaction rent-transition enforcement.
- #[derive(Debug, Clone, Copy, PartialEq, Eq)]
- pub enum RentState {
-@@ -405,6 +489,12 @@
+@@ -405,6 +496,9 @@
      input_pool: Vec<Vec<u8>>,
      /// The program of each running instruction, the top-level one first.
      running: Vec<[u8; 32]>,
 +    /// What the last top-level instruction invoked, in order and at any depth.
 +    pub inner_invocations: Vec<InnerInvocation>,
-+    /// The program that failed last ran out of compute units between its syscalls, not in one.
-+    ran_out_in_program: bool,
-+    /// The program with the fault has named it in the log.
-+    fault_named: bool,
++    fault: Fault,
  }
  
  impl Default for SvmEngine {
-@@ -437,6 +527,9 @@
+@@ -437,6 +531,8 @@
              heap_pool: Vec::new(),
              input_pool: Vec::new(),
              running: Vec::new(),
 +            inner_invocations: Vec::new(),
-+            ran_out_in_program: false,
-+            fault_named: false,
++            fault: Fault::None,
          };
          engine.blockhash = Sha256::hash_slices(&[b"lean-svm-jit-genesis-blockhash"]);
          engine.sync_sysvar_accounts();
-@@ -769,8 +862,50 @@
-             return Err(ExecError::CallDepthExceeded);
+@@ -765,12 +861,63 @@
+         if self.running.last() != Some(program_id) && self.running.contains(program_id) {
+             return Err(ExecError::ReentrancyNotAllowed);
          }
-         self.running.push(*program_id);
 +        if stack_height <= 1 {
 +            self.inner_invocations.clear();
-+            (self.ran_out_in_program, self.fault_named) = (false, false);
++            self.fault = Fault::None;
 +        } else {
 +            self.inner_invocations.push(InnerInvocation {
 +                stack_height: stack_height as u8,
@@ -132,6 +133,17 @@
 +                data: ix_data.to_vec(),
 +            });
 +        }
+         if stack_height > MAX_INSTRUCTION_STACK_DEPTH {
+             return Err(ExecError::CallDepthExceeded);
+         }
+         self.running.push(*program_id);
++        if !self.programs.contains_key(program_id)
++            && !is_builtin_program(program_id)
++            && !self.changed_programs.contains(program_id)
++            && !self.is_closed(program_id)
++        {
++            return Err(ExecError::ProgramNotFound);
++        }
          // Solana clears return data at the start of every instruction / CPI invocation
          return_data.1.clear();
 +        let id = base58_encode(program_id);
@@ -139,16 +151,18 @@
 +        let result = self.process_instruction(
 +            program_id, &id, ix_data, accounts, cu_remaining, logs, return_data, stack_height,
 +        );
-+        logs.push(match &result {
-+            Ok(()) => format!("Program {id} success"),
-+            Err(ExecError::OutOfCompute) if !self.ran_out_in_program => {
-+                format!("Program {id} failed: Computational budget exceeded")
++        logs.push(match (&result, self.fault) {
++            (Ok(()), _) => format!("Program {id} success"),
++            (Err(_), Fault::Unbalanced) => {
++                self.fault = Fault::None;
++                format!("Program {id} success")
 +            }
-+            // Only the program that has the fault names it, the ones that called it do not.
-+            Err(err) if err.is_program_fault() && std::mem::replace(&mut self.fault_named, true) => {
-+                format!("Program {id} failed: Program failed to complete")
++            (Err(_), Fault::New(text)) => {
++                self.fault = Fault::Named;
++                format!("Program {id} failed: {text}")
 +            }
-+            Err(err) => format!("Program {id} failed: {err}"),
++            (Err(_), Fault::Named) => format!("Program {id} failed: Program failed to complete"),
++            (Err(err), Fault::None) => format!("Program {id} failed: {err}"),
 +        });
 +        result
 +    }
@@ -168,7 +182,7 @@
          // Built-in programs (System, ComputeBudget, Token-2022/ATA fallbacks) when no ELF is deployed.
          // Handles duplicate instruction account keys cleanly (0 heap allocs on the non-duplicate fast path!).
          if !self.programs.contains_key(program_id) && is_builtin_program(program_id) {
-@@ -928,6 +1063,7 @@
+@@ -928,6 +1075,7 @@
  
          self.run_jit_program(
              program_id,
@@ -176,7 +190,7 @@
              &jit_prog,
              ix_data,
              accounts,
-@@ -951,6 +1087,7 @@
+@@ -951,6 +1099,7 @@
      fn run_jit_program(
          &mut self,
          program_id: &[u8; 32],
@@ -184,7 +198,7 @@
          jit_prog: &JitProgram,
          ix_data: &[u8],
          accounts: &mut [InvokeAccount],
-@@ -959,6 +1096,7 @@
+@@ -959,6 +1108,7 @@
          return_data: &mut ([u8; 32], Vec<u8>),
          stack_height: usize,
      ) -> Result<(), ExecError> {
@@ -192,7 +206,7 @@
          // Exact Agave 4.4.1 `DEFAULT_HEAP_COST = 8` CU per additional 32 KiB heap page above 32 KiB
          if self.heap_size > DEFAULT_HEAP_SIZE {
              let extra_pages = (self.heap_size - DEFAULT_HEAP_SIZE).div_ceil(DEFAULT_HEAP_SIZE);
-@@ -969,6 +1107,7 @@
+@@ -969,6 +1119,7 @@
              }
          }
  
@@ -200,7 +214,7 @@
          let pooled_in = self.input_pool.pop().unwrap_or_default();
          let mut ser = serialize_parameters_into(pooled_in, program_id, accounts, ix_data);
  
-@@ -1150,12 +1289,13 @@
+@@ -1150,12 +1301,13 @@
                  return Err(ExecError::HardwareTrap(trap));
              }
          };
@@ -218,15 +232,80 @@
                  base64_encode(&return_data.1)
              ));
          }
-@@ -1169,6 +1309,7 @@
+@@ -1164,15 +1316,23 @@
+                 if ctx.regs[0] != 0 {
+                     Err(ExecError::from_program_return(ctx.regs[0]))
+                 } else {
+-                    deserialize_parameters(program_id, &ser, accounts)
+-                        .map_err(ExecError::RuntimeViolation)
++                    deserialize_parameters(program_id, &ser, accounts).map_err(|what| {
++                        if what == "UnbalancedInstruction" {
++                            self.fault = Fault::Unbalanced;
++                        }
++                        ExecError::RuntimeViolation(what)
++                    })
                  }
              }
              ExitCode::OutOfCompute => {
-+                self.ran_out_in_program = !ser.syscall_refused();
++                if !ser.syscall_refused() {
++                    self.fault = Fault::New("exceeded CUs meter at BPF instruction");
++                }
                  *cu_remaining = 0;
                  Err(ExecError::OutOfCompute)
              }
-@@ -1252,6 +1393,8 @@
+             ExitCode::DivByZeroOrOverflow => {
++                self.fault = Fault::New("divide by zero at BPF instruction");
+                 *cu_remaining = 0;
+                 Err(ExecError::DivByZeroOrOverflow)
+             }
+@@ -1182,7 +1342,10 @@
+                     *cu_remaining = 0;
+                 }
+                 Err(match ser.account_fault() {
+-                    None => ExecError::AccessViolation,
++                    None => {
++                        self.fault = Fault::New("Access violation");
++                        ExecError::AccessViolation
++                    }
+                     Some(AccountFault::ReadonlyDataModified) => ExecError::ReadonlyDataModified,
+                     Some(AccountFault::ExternalAccountDataModified) => {
+                         ExecError::ExternalAccountDataModified
+@@ -1196,14 +1359,18 @@
+                 })
+             }
+             ExitCode::CallDepthExceeded => {
++                self.fault = Fault::New("exceeded max BPF to BPF call depth");
+                 *cu_remaining = 0;
+                 Err(ExecError::CallDepthExceeded)
+             }
+             ExitCode::InvalidCallTarget => {
++                self.fault = Fault::New("callx attempted to call outside of the text segment");
+                 *cu_remaining = 0;
+                 Err(ExecError::InvalidCallTarget)
+             }
+             ExitCode::ExecutionOverrun => {
++                self.fault =
++                    Fault::New("attempted to execute past the end of the text segment at BPF instruction");
+                 *cu_remaining = 0;
+                 Err(ExecError::ExecutionOverrun)
+             }
+@@ -1211,6 +1378,7 @@
+                 if let Some(e) = cpi_exec_err {
+                     Err(e)
+                 } else if custom_err == Some(SYSCALL_ERR_COPY_OVERLAPPING) {
++                    self.fault = Fault::New("Overlapping copy");
+                     Err(ExecError::CopyOverlapping)
+                 } else if custom_err == Some(SYSCALL_ERR_MISSING_ACCOUNT) {
+                     Err(ExecError::MissingAccount)
+@@ -1221,6 +1389,7 @@
+                 } else if let Some(c) = custom_err {
+                     Err(ExecError::from_program_return(c))
+                 } else {
++                    self.fault = Fault::New("SBF program panicked");
+                     Err(ExecError::SyscallAbort)
+                 }
+             }
+@@ -1252,6 +1421,8 @@
      use solana_account::Account;
      use solana_address::Address;
      use solana_clock::Clock;
@@ -235,7 +314,7 @@
      use solana_message::Hash;
      use solana_transaction::versioned::VersionedTransaction;
      use solana_transaction::Transaction;
-@@ -1265,6 +1408,8 @@
+@@ -1265,6 +1436,8 @@
      #[derive(Debug, Default, Clone, PartialEq, Eq)]
      pub struct TransactionMetadata {
          pub logs: Vec<String>,
@@ -244,11 +323,10 @@
          pub compute_units_consumed: u64,
          pub return_data: ReturnData,
          pub fee: u64,
-@@ -1289,6 +1434,34 @@
-     }
+@@ -1290,6 +1463,34 @@
  
      pub type TransactionResult = Result<TransactionMetadata, FailedTransactionMetadata>;
-+
+ 
 +    fn compiled(call: InnerInvocation, keys: &[Address]) -> InnerInstruction {
 +        // Every account of a call is one of the transaction's.
 +        let index = |key: &[u8; 32]| keys.iter().position(|k| k.as_array() == key).unwrap_or(u8::MAX as usize) as u8;
@@ -276,10 +354,11 @@
 +        });
 +        logs
 +    }
- 
++
      /// Trait for `get_sysvar` / `set_sysvar` drop-in compatibility.
      pub trait SvmSysvar: Sized {
-@@ -1624,6 +1797,7 @@
+         fn get_from(engine: &SvmEngine) -> Self;
+@@ -1624,6 +1825,7 @@
  
              let mut cu_remaining = cu_budget as i64;
              let mut logs = Vec::new();
@@ -287,16 +366,24 @@
              let mut return_data = ([0u8; 32], Vec::new());
  
              // From here on the transaction has executed, whatever its result.
-@@ -1673,6 +1847,8 @@
+@@ -1672,6 +1874,8 @@
+                         1,
                      )
                  };
- 
-+                inner.push(self.engine.inner_invocations.drain(..).map(|call| compiled(call, &keys)).collect());
 +
++                inner.push(self.engine.inner_invocations.drain(..).map(|call| compiled(call, &keys)).collect());
+ 
                  match res {
                      Ok(()) => {
-                         // Deduplicate writeback by unique account index (all duplicate slots in
-@@ -1704,7 +1880,8 @@
+@@ -1695,6 +1899,7 @@
+                         }
+                     }
+                     Err(err) => {
++                        inner.resize(compiled_ixs.len(), Vec::new());
+                         self.engine.heap_size = old_heap;
+                         let consumed = (cu_budget as i64 - cu_remaining).max(0) as u64;
+                         // Even on failed tx, fee payer pays fee if committed (Agave semantics)
+@@ -1704,7 +1909,8 @@
                          return Err(FailedTransactionMetadata {
                              err,
                              meta: TransactionMetadata {
@@ -306,7 +393,7 @@
                                  compute_units_consumed: consumed,
                                  return_data: ReturnData {
                                      program_id: Address::new_from_array(return_data.0),
-@@ -1745,7 +1922,8 @@
+@@ -1745,7 +1951,8 @@
                      return Err(FailedTransactionMetadata {
                          err,
                          meta: TransactionMetadata {
@@ -316,7 +403,7 @@
                              compute_units_consumed: consumed,
                              return_data: ReturnData {
                                  program_id: Address::new_from_array(return_data.0),
-@@ -1774,7 +1952,8 @@
+@@ -1774,7 +1981,8 @@
  
              Ok(SimulatedTransactionInfo {
                  meta: TransactionMetadata {
@@ -355,19 +442,18 @@
 -            carry /= 58;
 +            limbs.push(carry % FIVE_DIGITS);
 +            carry /= FIVE_DIGITS;
-+        }
-+    }
-+    let mut digits: Vec<u8> = Vec::with_capacity(zeros + limbs.len() * 5);
-+    for mut limb in limbs {
-+        for _ in 0..5 {
-+            digits.push(ALPHABET[(limb % 58) as usize]);
-+            limb /= 58;
          }
      }
 -    let mut out = String::with_capacity(zeros + digits.len());
 -    for _ in 0..zeros {
 -        out.push('1');
--    }
++    let mut digits: Vec<u8> = Vec::with_capacity(zeros + limbs.len() * 5);
++    for mut limb in limbs {
++        for _ in 0..5 {
++            digits.push(ALPHABET[(limb % 58) as usize]);
++            limb /= 58;
++        }
+     }
 -    for &d in digits.iter().rev() {
 -        out.push(ALPHABET[d as usize] as char);
 +    while digits.last() == Some(&b'1') {
@@ -379,6 +465,37 @@
  }
  
  /// Zero-dependency standard Base64 encoder (RFC 4648 with `=` padding) for `Program data:` / `Program return:`.
+@@ -1653,12 +1659,21 @@
+             let (signer, writable) = held.fold((false, false), |(s, w), a| {
+                 (s || a.is_signer, w || a.is_writable)
+             });
+-            if (req_writable && !writable) || (req_signer && !signer && !pda_signers.contains(&pk)) {
++            let escalated = if req_writable && !writable {
++                Some("writable")
++            } else if req_signer && !signer && !pda_signers.contains(&pk) {
++                Some("signer")
++            } else {
++                None
++            };
++            if let Some(privilege) = escalated {
++                state.logs.push(format!("{}'s {privilege} privilege escalated", base58_encode(&pk)));
+                 refusal = Some(SYSCALL_ERR_PRIVILEGE);
+                 break;
+             }
+         }
+         if refusal.is_none() && !state.caller_accounts.iter().any(|a| a.key == callee_pid) {
++            state.logs.push(format!("Unknown program {}", base58_encode(&callee_pid)));
+             refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
+         }
+         let mut synced: Vec<[u8; 32]> = Vec::with_capacity(cpi_metas.len());
+@@ -1670,6 +1685,7 @@
+                     continue;
+                 }
+                 if !info_keys.contains(&pk) {
++                    state.logs.push(format!("Instruction references an unknown account {}", base58_encode(&pk)));
+                     refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
+                     break;
+                 }
 --- a/crates/lean-svm-jit/examples/replay.rs
 +++ b/crates/lean-svm-jit/examples/replay.rs
 @@ -14,10 +14,10 @@
