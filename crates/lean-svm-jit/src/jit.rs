@@ -114,9 +114,9 @@ pub struct JitContext {
     /// Precomputed `regions[0].host_ptr.wrapping_sub(regions[0].vaddr)` for statically-proven
     /// zero-branch `r10` stack-frame accesses (offset 3352; preserves all Lean offsets 0..3344).
     pub stack_bias: u64,
-    /// 1 if `regions[1]` is only the input region used last, and generated code has to ask the
-    /// trampoline for the right one when an access is not inside it ([`crate::memory::InputMap`]).
-    /// 0 if `regions[1]` is the whole input.
+    /// 1 if `regions[1]` is only the input region used last and `regions[0]` the part of the stack
+    /// used so far, and generated code has to ask the trampoline when an access is not inside them
+    /// ([`crate::memory::InputMap`]). 0 if they are the whole input and the whole stack.
     pub input_is_split: u64, // offset 3360
     /// Address, span and (as the answer) host address of an access outside of `regions[1]`.
     /// Bits 32.. of the span name the merged accesses, see `sbpf::AccessRun::tag`.
