@@ -1596,3 +1596,109 @@ fn issue67_a_callee_is_left_in_every_way_near_and_far() {
         }
     }
 }
+
+// ============================================================================
+// Accesses inside a window are emitted as the window scan counted them
+// ============================================================================
+
+/// `body` after one access in a block of its own, which fills the translation tables.
+fn check_window_program(name: &str, body: &[u64], regs: [u64; 11]) {
+    let mut insns = vec![enc(0x79, 7, 1, 0, 0), enc(0x05, 0, 0, 0, 0)];
+    insns.extend_from_slice(body);
+    insns.push(enc(0x95, 0, 0, 0, 0));
+    check_against_interpreter(name, &pack(&insns), 0, regs, &numbered_bytes(1), &numbered_bytes(101));
+}
+
+#[test]
+fn window_keeps_a_spilled_pointer_that_is_bumped_in_place() {
+    check_window_program(
+        "bumped spill",
+        &[
+            enc(0x7a, 1, 0, 16, 0x110),
+            enc(0x7b, 10, 1, -8, 0),
+            enc(0x79, 3, 10, -8, 0), // load, add, store back: one x86 instruction
+            enc(0x07, 3, 0, 0, 8),
+            enc(0x7b, 10, 3, -8, 0),
+            enc(0x79, 4, 10, -8, 0),
+            enc(0xb7, 3, 0, 0, 0),
+            enc(0x79, 5, 4, 0, 0),
+            enc(0x79, 0, 1, 16, 0),
+        ],
+        [0; 11],
+    );
+}
+
+#[test]
+fn window_keeps_a_reload_that_is_served_from_a_register() {
+    let mut regs = [0u64; 11];
+    regs[4] = A1 + 8;
+    regs[6] = A2;
+    check_window_program(
+        "forwarded reload",
+        &[
+            enc(0x7b, 10, 4, -24, 0),
+            enc(0xa5, 1, 0, 6, 24),
+            enc(0x7b, 6, 2, 24, 0),
+            enc(0x79, 1, 10, -24, 0),
+            enc(0x79, 5, 4, 16, 0),
+            enc(0x79, 2, 10, -24, 0),
+            enc(0x79, 3, 2, 16, 0),
+            enc(0x79, 0, 4, 32, 0),
+        ],
+        regs,
+    );
+}
+
+#[test]
+fn window_finds_a_register_that_meets_the_second_base_later() {
+    check_window_program(
+        "second base",
+        &[
+            enc(0x79, 3, 1, 0, 0),
+            enc(0xbf, 5, 2, 0, 0),
+            enc(0x07, 5, 0, 0, 40_000),
+            enc(0x07, 5, 0, 0, -40_000),
+            enc(0x79, 4, 2, 8, 0),
+            enc(0x79, 6, 5, 16, 0),
+            enc(0x79, 0, 2, 24, 0),
+            enc(0x79, 8, 1, 8, 0),
+        ],
+        [0; 11],
+    );
+}
+
+#[test]
+fn window_keeps_to_the_span_it_checked_after_a_stack_slot_is_written_again() {
+    check_window_program(
+        "slot written again",
+        &[
+            enc(0xbf, 3, 1, 0, 0),
+            enc(0x7b, 10, 1, -8, 0),
+            enc(0x7b, 1, 3, 16, 0),
+            enc(0x79, 4, 10, -8, 0),
+            enc(0x7b, 10, 3, -8, 0),
+            enc(0x7a, 4, 0, 8, 5),
+            enc(0x79, 6, 10, -8, 0),
+            enc(0x79, 2, 6, 32, 0),
+            enc(0x7a, 1, 0, 16, 5),
+        ],
+        [0; 11],
+    );
+}
+
+#[test]
+fn window_keeps_a_stack_pointer_that_moves_after_a_length_check() {
+    check_window_program(
+        "moved stack pointer",
+        &[
+            enc(0xbf, 3, 10, 0, 0),
+            enc(0x07, 3, 0, 0, -64),
+            enc(0x7b, 1, 5, 24, 0),
+            enc(0xa5, 3, 0, 3, 8),
+            enc(0x07, 3, 0, 0, -8),
+            enc(0x7b, 3, 0, 32, 0),
+            enc(0x79, 0, 1, 0, 0),
+        ],
+        [0; 11],
+    );
+}
