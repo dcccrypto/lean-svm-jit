@@ -160,24 +160,9 @@ impl ExecError {
             _ => Self::InvalidError,
         }
     }
-
-    /// Errors of the VM or a syscall that are no `InstructionError` of Agave's.
-    fn is_program_fault(&self) -> bool {
-        matches!(
-            self,
-            Self::OutOfCompute
-                | Self::DivByZeroOrOverflow
-                | Self::AccessViolation
-                | Self::InvalidCallTarget
-                | Self::ExecutionOverrun
-                | Self::SyscallAbort
-                | Self::CopyOverlapping
-        )
-    }
 }
 
-/// The text after `Program <id> failed: `, as Agave writes it. Faults inside the VM have their address or program
-/// counter in Agave's text; here only the kind of fault is known.
+/// The text of Agave's `InstructionError`. The program with a fault of its own has another one, see [`Fault`].
 impl std::fmt::Display for ExecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use BuiltinError::*;
@@ -213,12 +198,8 @@ impl std::fmt::Display for ExecError {
                 IncorrectAuthority => "Incorrect authority provided",
             },
             Self::InvalidError => "program returned invalid error code",
-            Self::UnsupportedProgramId => "Unsupported program id",
-            Self::OutOfCompute => "exceeded CUs meter at BPF instruction",
-            Self::DivByZeroOrOverflow => "divide by zero at BPF instruction",
-            Self::AccessViolation => "Access violation",
-            Self::InvalidCallTarget => "callx attempted to call outside of the text segment",
-            Self::ExecutionOverrun => "attempted to execute past the end of the text segment at BPF instruction",
+            Self::UnsupportedProgramId | Self::ProgramNotFound => "Unsupported program id",
+            Self::OutOfCompute => "Computational budget exceeded",
             Self::CallDepthExceeded => "Cross-program invocation call depth too deep",
             Self::PrivilegeEscalation => "Cross-program invocation with unauthorized signer or writable account",
             Self::ReentrancyNotAllowed => "Cross-program invocation reentrancy not allowed for this instruction",
@@ -227,13 +208,39 @@ impl std::fmt::Display for ExecError {
             Self::ExternalAccountDataModified => "instruction modified data of an account it does not own",
             Self::ReadonlyLamportChange => "instruction changed the balance of a read-only account",
             Self::ReadonlyDataModified => "instruction modified data of a read-only account",
-            Self::SyscallAbort => "SBF program panicked",
+            Self::DivByZeroOrOverflow
+            | Self::AccessViolation
+            | Self::InvalidCallTarget
+            | Self::ExecutionOverrun
+            | Self::SyscallAbort
+            | Self::CopyOverlapping => "Program failed to complete",
             Self::MissingAccount => "An account required by the instruction is missing",
-            Self::CopyOverlapping => "Overlapping copy",
-            Self::RuntimeViolation(what) => what,
+            Self::RuntimeViolation(what) => match *what {
+                "ReadonlyLamportChange" => return Self::ReadonlyLamportChange.fmt(f),
+                "ExternalAccountLamportSpend" => return Self::ExternalAccountLamportSpend.fmt(f),
+                "ReadonlyDataModified" => return Self::ReadonlyDataModified.fmt(f),
+                "ExternalAccountDataModified" => return Self::ExternalAccountDataModified.fmt(f),
+                "ModifiedProgramId" => return Self::ModifiedProgramId.fmt(f),
+                "UnbalancedInstruction" => {
+                    "sum of account balances before and after instruction do not match"
+                }
+                what if what.starts_with("InvalidRealloc") => return Self::Builtin(InvalidRealloc).fmt(f),
+                what => what,
+            },
             other => return write!(f, "{other:?}"),
         })
     }
+}
+
+/// A fault of the VM or of a syscall. Agave gives its text to the program that has it; for the programs that called it,
+/// it only "failed to complete".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// The lamports are summed up when the program has already succeeded.
+    Unbalanced,
+    New(&'static str),
+    Named,
 }
 
 /// An instruction that a program invoked, with the accounts and data it was given.
@@ -491,10 +498,7 @@ pub struct SvmEngine {
     running: Vec<[u8; 32]>,
     /// What the last top-level instruction invoked, in order and at any depth.
     pub inner_invocations: Vec<InnerInvocation>,
-    /// The program that failed last ran out of compute units between its syscalls, not in one.
-    ran_out_in_program: bool,
-    /// The program with the fault has named it in the log.
-    fault_named: bool,
+    fault: Fault,
 }
 
 impl Default for SvmEngine {
@@ -528,8 +532,7 @@ impl SvmEngine {
             input_pool: Vec::new(),
             running: Vec::new(),
             inner_invocations: Vec::new(),
-            ran_out_in_program: false,
-            fault_named: false,
+            fault: Fault::None,
         };
         engine.blockhash = Sha256::hash_slices(&[b"lean-svm-jit-genesis-blockhash"]);
         engine.sync_sysvar_accounts();
@@ -858,13 +861,9 @@ impl SvmEngine {
         if self.running.last() != Some(program_id) && self.running.contains(program_id) {
             return Err(ExecError::ReentrancyNotAllowed);
         }
-        if stack_height > MAX_INSTRUCTION_STACK_DEPTH {
-            return Err(ExecError::CallDepthExceeded);
-        }
-        self.running.push(*program_id);
         if stack_height <= 1 {
             self.inner_invocations.clear();
-            (self.ran_out_in_program, self.fault_named) = (false, false);
+            self.fault = Fault::None;
         } else {
             self.inner_invocations.push(InnerInvocation {
                 stack_height: stack_height as u8,
@@ -873,6 +872,17 @@ impl SvmEngine {
                 data: ix_data.to_vec(),
             });
         }
+        if stack_height > MAX_INSTRUCTION_STACK_DEPTH {
+            return Err(ExecError::CallDepthExceeded);
+        }
+        self.running.push(*program_id);
+        if !self.programs.contains_key(program_id)
+            && !is_builtin_program(program_id)
+            && !self.changed_programs.contains(program_id)
+            && !self.is_closed(program_id)
+        {
+            return Err(ExecError::ProgramNotFound);
+        }
         // Solana clears return data at the start of every instruction / CPI invocation
         return_data.1.clear();
         let id = base58_encode(program_id);
@@ -880,16 +890,18 @@ impl SvmEngine {
         let result = self.process_instruction(
             program_id, &id, ix_data, accounts, cu_remaining, logs, return_data, stack_height,
         );
-        logs.push(match &result {
-            Ok(()) => format!("Program {id} success"),
-            Err(ExecError::OutOfCompute) if !self.ran_out_in_program => {
-                format!("Program {id} failed: Computational budget exceeded")
+        logs.push(match (&result, self.fault) {
+            (Ok(()), _) => format!("Program {id} success"),
+            (Err(_), Fault::Unbalanced) => {
+                self.fault = Fault::None;
+                format!("Program {id} success")
             }
-            // Only the program that has the fault names it, the ones that called it do not.
-            Err(err) if err.is_program_fault() && std::mem::replace(&mut self.fault_named, true) => {
-                format!("Program {id} failed: Program failed to complete")
+            (Err(_), Fault::New(text)) => {
+                self.fault = Fault::Named;
+                format!("Program {id} failed: {text}")
             }
-            Err(err) => format!("Program {id} failed: {err}"),
+            (Err(_), Fault::Named) => format!("Program {id} failed: Program failed to complete"),
+            (Err(err), Fault::None) => format!("Program {id} failed: {err}"),
         });
         result
     }
@@ -1304,16 +1316,23 @@ impl SvmEngine {
                 if ctx.regs[0] != 0 {
                     Err(ExecError::from_program_return(ctx.regs[0]))
                 } else {
-                    deserialize_parameters(program_id, &ser, accounts)
-                        .map_err(ExecError::RuntimeViolation)
+                    deserialize_parameters(program_id, &ser, accounts).map_err(|what| {
+                        if what == "UnbalancedInstruction" {
+                            self.fault = Fault::Unbalanced;
+                        }
+                        ExecError::RuntimeViolation(what)
+                    })
                 }
             }
             ExitCode::OutOfCompute => {
-                self.ran_out_in_program = !ser.syscall_refused();
+                if !ser.syscall_refused() {
+                    self.fault = Fault::New("exceeded CUs meter at BPF instruction");
+                }
                 *cu_remaining = 0;
                 Err(ExecError::OutOfCompute)
             }
             ExitCode::DivByZeroOrOverflow => {
+                self.fault = Fault::New("divide by zero at BPF instruction");
                 *cu_remaining = 0;
                 Err(ExecError::DivByZeroOrOverflow)
             }
@@ -1323,7 +1342,10 @@ impl SvmEngine {
                     *cu_remaining = 0;
                 }
                 Err(match ser.account_fault() {
-                    None => ExecError::AccessViolation,
+                    None => {
+                        self.fault = Fault::New("Access violation");
+                        ExecError::AccessViolation
+                    }
                     Some(AccountFault::ReadonlyDataModified) => ExecError::ReadonlyDataModified,
                     Some(AccountFault::ExternalAccountDataModified) => {
                         ExecError::ExternalAccountDataModified
@@ -1337,14 +1359,18 @@ impl SvmEngine {
                 })
             }
             ExitCode::CallDepthExceeded => {
+                self.fault = Fault::New("exceeded max BPF to BPF call depth");
                 *cu_remaining = 0;
                 Err(ExecError::CallDepthExceeded)
             }
             ExitCode::InvalidCallTarget => {
+                self.fault = Fault::New("callx attempted to call outside of the text segment");
                 *cu_remaining = 0;
                 Err(ExecError::InvalidCallTarget)
             }
             ExitCode::ExecutionOverrun => {
+                self.fault =
+                    Fault::New("attempted to execute past the end of the text segment at BPF instruction");
                 *cu_remaining = 0;
                 Err(ExecError::ExecutionOverrun)
             }
@@ -1352,6 +1378,7 @@ impl SvmEngine {
                 if let Some(e) = cpi_exec_err {
                     Err(e)
                 } else if custom_err == Some(SYSCALL_ERR_COPY_OVERLAPPING) {
+                    self.fault = Fault::New("Overlapping copy");
                     Err(ExecError::CopyOverlapping)
                 } else if custom_err == Some(SYSCALL_ERR_MISSING_ACCOUNT) {
                     Err(ExecError::MissingAccount)
@@ -1362,6 +1389,7 @@ impl SvmEngine {
                 } else if let Some(c) = custom_err {
                     Err(ExecError::from_program_return(c))
                 } else {
+                    self.fault = Fault::New("SBF program panicked");
                     Err(ExecError::SyscallAbort)
                 }
             }
@@ -1871,6 +1899,7 @@ pub mod compat {
                         }
                     }
                     Err(err) => {
+                        inner.resize(compiled_ixs.len(), Vec::new());
                         self.engine.heap_size = old_heap;
                         let consumed = (cu_budget as i64 - cu_remaining).max(0) as u64;
                         // Even on failed tx, fee payer pays fee if committed (Agave semantics)

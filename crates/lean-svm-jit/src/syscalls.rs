@@ -1659,12 +1659,21 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
             let (signer, writable) = held.fold((false, false), |(s, w), a| {
                 (s || a.is_signer, w || a.is_writable)
             });
-            if (req_writable && !writable) || (req_signer && !signer && !pda_signers.contains(&pk)) {
+            let escalated = if req_writable && !writable {
+                Some("writable")
+            } else if req_signer && !signer && !pda_signers.contains(&pk) {
+                Some("signer")
+            } else {
+                None
+            };
+            if let Some(privilege) = escalated {
+                state.logs.push(format!("{}'s {privilege} privilege escalated", base58_encode(&pk)));
                 refusal = Some(SYSCALL_ERR_PRIVILEGE);
                 break;
             }
         }
         if refusal.is_none() && !state.caller_accounts.iter().any(|a| a.key == callee_pid) {
+            state.logs.push(format!("Unknown program {}", base58_encode(&callee_pid)));
             refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
         }
         let mut synced: Vec<[u8; 32]> = Vec::with_capacity(cpi_metas.len());
@@ -1676,6 +1685,7 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
                     continue;
                 }
                 if !info_keys.contains(&pk) {
+                    state.logs.push(format!("Instruction references an unknown account {}", base58_encode(&pk)));
                     refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
                     break;
                 }
