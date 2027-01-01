@@ -1,0 +1,874 @@
+diff --git a/LeanSvmJit/DosAndTlbProofs.lean b/LeanSvmJit/DosAndTlbProofs.lean
+index 5616090..034be77 100644
+--- a/LeanSvmJit/DosAndTlbProofs.lean
++++ b/LeanSvmJit/DosAndTlbProofs.lean
+@@ -523,7 +523,7 @@ private theorem emitPushCallFrame_size (ver : Version) (s : EmitState) (retPc :
+     (emitPushCallFrame ver s retPc).items.size ≤ s.items.size + 24 := by
+   unfold emitPushCallFrame
+   dsimp only
+-  by_cases hBump : (if ver.manualStackFrameBump then (0 : Int32) else if ver.stackFrameGaps then 8192 else 4096) != 0 <;>
++  by_cases hBump : (if ver.manualStackFrameBump then (0 : Int32) else 4096) != 0 <;>
+     simp [hBump, emitAll_size_eq, emit_size_eq, emitJcc_size_eq]
+ 
+ private theorem emitLoadGuestRegs_size (s : EmitState) :
+diff --git a/LeanSvmJit/Jit.lean b/LeanSvmJit/Jit.lean
+index 7a6e5fd..97fa056 100644
+--- a/LeanSvmJit/Jit.lean
++++ b/LeanSvmJit/Jit.lean
+@@ -325,7 +325,6 @@ def emitTransferToPc (mode : JitMode) (s : EmitState) (tgtPc : Nat) : EmitState
+ def emitPushCallFrame (ver : Version) (s : EmitState) (retPc : Nat) : EmitState :=
+   let bump : Int32 :=
+     if ver.manualStackFrameBump then 0
+-    else if ver.stackFrameGaps then 8192
+     else 4096
+   -- Check call_depth + 1 >= MAX_CALL_DEPTH (i.e., call_depth >= 63)
+   let s := s.emitAll
+diff --git a/LeanSvmJit/Sbpf.lean b/LeanSvmJit/Sbpf.lean
+index 3c439f9..d8d5604 100644
+--- a/LeanSvmJit/Sbpf.lean
++++ b/LeanSvmJit/Sbpf.lean
+@@ -31,10 +31,6 @@ def Version.manualStackFrameBump : Version → Bool
+   | .v1 | .v2 => true
+   | _         => false
+ 
+-def Version.stackFrameGaps : Version → Bool
+-  | .v0 => true
+-  | _   => false
+-
+ def Version.enablePqr : Version → Bool
+   | .v2 => true
+   | _   => false
+diff --git a/LeanSvmJit/SbpfSem.lean b/LeanSvmJit/SbpfSem.lean
+index a069780..6680eaf 100644
+--- a/LeanSvmJit/SbpfSem.lean
++++ b/LeanSvmJit/SbpfSem.lean
+@@ -430,7 +430,6 @@ def stepInsn (prog : VerifiedProgram) (sys : SyscallHandler) (st : VmState) : St
+           }
+           let bump : UInt64 :=
+             if prog.version.manualStackFrameBump then 0
+-            else if prog.version.stackFrameGaps then 8192
+             else 4096
+           let st' := { st.setReg 10 (st.getReg 10 + bump) with
+                        frames := st.frames.push frame, pc := tgt }
+@@ -462,7 +461,6 @@ def stepInsn (prog : VerifiedProgram) (sys : SyscallHandler) (st : VmState) : St
+               }
+               let bump : UInt64 :=
+                 if prog.version.manualStackFrameBump then 0
+-                else if prog.version.stackFrameGaps then 8192
+                 else 4096
+               let st' := { st.setReg 10 (st.getReg 10 + bump) with
+                            frames := st.frames.push frame, pc := tgt }
+diff --git a/LeanSvmJit/SelfCompile.lean b/LeanSvmJit/SelfCompile.lean
+index a6fe4d3..de5171e 100644
+--- a/LeanSvmJit/SelfCompile.lean
++++ b/LeanSvmJit/SelfCompile.lean
+@@ -1305,15 +1305,8 @@ private def emitCompileBlock : PicM Unit := do
+   call "cb_emit_mov_imm64"
+   ins (.testRR64 .rax .rax); jcc .ne "cb_oom"
+   emitConstInsns [.store64 .rdi .rax 40]
+-  -- Bump r10 ([r12 + 80]) by 4096 (V1..V3) or 8192 (V0)
+-  ins (.load64 .rax .rbp 0x08)
+-  ins (.testRR64 .rax .rax)
+-  jcc .e "cb_call_v0_bump"
++  -- Bump r10 ([r12 + 80]) by a frame
+   emitConstInsns [.load64 .rax .r12 80, .addImm64 .rax 4096, .store64 .r12 .rax 80]
+-  jmp "cb_call_set_target"
+-  lbl "cb_call_v0_bump"
+-  emitConstInsns [.load64 .rax .r12 80, .addImm64 .rax 8192, .store64 .r12 .rax 80]
+-  lbl "cb_call_set_target"
+   -- target_pc = cur_pc + 1 + imm_sext
+   ins (.load64 .rdi .rbp 0x10)
+   ins (.addImm64 .rdi 1)
+diff --git a/LeanSvmJit/SvmStepEquiv.lean b/LeanSvmJit/SvmStepEquiv.lean
+index d219d9e..cc9670c 100644
+--- a/LeanSvmJit/SvmStepEquiv.lean
++++ b/LeanSvmJit/SvmStepEquiv.lean
+@@ -293,7 +293,6 @@ def step (prog : VerifiedProgram) (sys : SyscallHandler) (s : VmState) : StepRes
+             }
+             let bump : UInt64 :=
+               if prog.version.manualStackFrameBump then 0
+-              else if prog.version.stackFrameGaps then 8192
+               else 4096
+             .next { s1.setReg 10 (s1.getReg 10 + bump) with frames := f :: s1.frames, pc := tgt }
+         | .callSyscall hash =>
+@@ -317,7 +316,6 @@ def step (prog : VerifiedProgram) (sys : SyscallHandler) (s : VmState) : StepRes
+                 }
+                 let bump : UInt64 :=
+                   if prog.version.manualStackFrameBump then 0
+-                  else if prog.version.stackFrameGaps then 8192
+                   else 4096
+                 .next { s1.setReg 10 (s1.getReg 10 + bump) with frames := f :: s1.frames, pc := tgt }
+         | .exit =>
+diff --git a/crates/lean-svm-jit/src/jit.rs b/crates/lean-svm-jit/src/jit.rs
+index 0476ee9..f7a3628 100644
+--- a/crates/lean-svm-jit/src/jit.rs
++++ b/crates/lean-svm-jit/src/jit.rs
+@@ -542,10 +542,8 @@ fn emit_transfer_to_pc(mode: JitMode, e: &mut Emitter, tgt_pc: usize) {
+ fn emit_push_call_frame(ver: Version, e: &mut Emitter, ret_pc: usize) {
+     let bump: i32 = if ver.manual_stack_frame_bump() {
+         0
+-    } else if ver.stack_frame_gaps() {
+-        8192
+     } else {
+-        4096
++        crate::memory::STACK_FRAME_SIZE as i32
+     };
+     e.emit_all(&[
+         X64Insn::Load32(Reg::Rcx, Reg::R15, CTX_CALL_DEPTH_OFF),
+@@ -1687,7 +1685,7 @@ pub struct TxWorkspaceConfig {
+ impl Default for TxWorkspaceConfig {
+     fn default() -> Self {
+         Self {
+-            stack_bytes: 64 * 4096,         // 256 KiB (sBPF v3)
++            stack_bytes: 64 * 4096,         // 256 KiB
+             heap_bytes: 32 * 1024,          // 32 KiB default Solana heap
+             input_bytes: 64 * 1024,         // 64 KiB serialized input slab
+             code_arena_bytes: 2 * 1024 * 1024, // 2 MiB single upfront W^X mmap
+diff --git a/crates/lean-svm-jit/src/opt_jit.rs b/crates/lean-svm-jit/src/opt_jit.rs
+index b7de6df..3133388 100644
+--- a/crates/lean-svm-jit/src/opt_jit.rs
++++ b/crates/lean-svm-jit/src/opt_jit.rs
+@@ -563,10 +563,8 @@ fn emit_sdiv32(e: &mut OptEmitter, dst: Reg, is_mod: bool, check_zero: bool, che
+ fn emit_push_call_frame(ver: Version, e: &mut OptEmitter, ret_pc: usize) {
+     let bump: i32 = if ver.manual_stack_frame_bump() {
+         0
+-    } else if ver.stack_frame_gaps() {
+-        8192
+     } else {
+-        4096
++        STACK_FRAME_SIZE as i32
+     };
+     e.emit_all(&[
+         X64Insn::Load32(Reg::Rcx, Reg::R15, CTX_CALL_DEPTH_OFF),
+@@ -1753,7 +1751,7 @@ impl Default for ReplayBatchConfig {
+     fn default() -> Self {
+         Self {
+             code_arena_bytes: 16 * 1024 * 1024, // 16 MiB single upfront W^X mmap
+-            stack_bytes: 64 * 8192,             // 512 KiB (fits both v0 with gaps & v3!)
++            stack_bytes: 64 * 4096,             // 256 KiB
+             heap_bytes: 32 * 1024,              // 32 KiB Solana heap
+             input_bytes: 128 * 1024,            // 128 KiB serialized input slab
+             max_backpatches_per_program: 8_192,
+@@ -2027,8 +2025,7 @@ impl ReplayBatchCache {
+         }
+ 
+         let ver = self.programs[slot].verified.version;
+-        let frame_mult = if ver.stack_frame_gaps() { 2 } else { 1 };
+-        let req_stack = (MAX_CALL_DEPTH as usize) * STACK_FRAME_SIZE * frame_mult;
++        let req_stack = (MAX_CALL_DEPTH as usize) * STACK_FRAME_SIZE;
+         if req_stack > self.stack_buf.len() {
+             return Err(x64::HardwareTrap::StackFault(0));
+         }
+@@ -2282,7 +2279,7 @@ pub enum FixedBatchError {
+     InputExceedsFixedSlab,
+     /// `prog.num_slots + 2 > cfg.pc_table_pool_slots`.
+     ProgramExceedsPcPool,
+-    /// Required stack (`64 * 4096` or `64 * 8192`) exceeds `cfg.stack_bytes`.
++    /// Required stack (`64 * 4096`) exceeds `cfg.stack_bytes`.
+     StackExceedsFixedSlab,
+     /// Underlying x86-64 hardware trap (never triggered on verified bytecode).
+     HardwareTrap(x64::HardwareTrap),
+@@ -2307,7 +2304,7 @@ pub struct FixedBatchConfig {
+     pub backpatch_pool_cap: usize,
+     /// Single upfront W^X executable code arena (`FixedNativeArena`, 1 `mmap` total).
+     pub code_arena_bytes: usize,
+-    /// Fixed guest stack slab (`64 * 8192 = 512 KiB` handles both sBPF v0 with gaps & v3).
++    /// Fixed guest stack slab (`64 * 4096 = 256 KiB`).
+     pub stack_bytes: usize,
+     /// Fixed guest heap slab (`32 KiB` default, up to `256 KiB`).
+     pub heap_bytes: usize,
+@@ -2323,7 +2320,7 @@ impl Default for FixedBatchConfig {
+             dirty_pool_cap: 65_536,             // 512 KiB fixed dirty-pc pool
+             backpatch_pool_cap: 32_768,         // 512 KiB fixed backpatch pool
+             code_arena_bytes: 16 * 1024 * 1024, // 16 MiB fixed W^X arena (1 mmap)
+-            stack_bytes: 64 * 8192,             // 512 KiB
++            stack_bytes: 64 * 4096,             // 256 KiB
+             heap_bytes: 32 * 1024,              // 32 KiB
+             input_bytes: 128 * 1024,            // 128 KiB
+         }
+@@ -2717,8 +2714,7 @@ impl FixedBatchJitCache {
+         if input_len > self.input_buf.len() {
+             return Err(FixedBatchError::InputExceedsFixedSlab);
+         }
+-        let frame_mult = if prog.version.stack_frame_gaps() { 2 } else { 1 };
+-        let req_stack = (MAX_CALL_DEPTH as usize) * STACK_FRAME_SIZE * frame_mult;
++        let req_stack = (MAX_CALL_DEPTH as usize) * STACK_FRAME_SIZE;
+         if req_stack > self.stack_buf.len() {
+             return Err(FixedBatchError::StackExceedsFixedSlab);
+         }
+diff --git a/crates/lean-svm-jit/src/runtime.rs b/crates/lean-svm-jit/src/runtime.rs
+index ac4dbc6..899e7d6 100644
+--- a/crates/lean-svm-jit/src/runtime.rs
++++ b/crates/lean-svm-jit/src/runtime.rs
+@@ -973,12 +973,7 @@ impl SvmEngine {
+         let mut ser = serialize_parameters_into(pooled_in, program_id, accounts, ix_data);
+ 
+         // Allocate stack & heap regions
+-        let frame_mult = if jit_prog.verified.version.stack_frame_gaps() {
+-            2
+-        } else {
+-            1
+-        };
+-        let stack_bytes = MAX_CALL_DEPTH * STACK_FRAME_SIZE * frame_mult;
++        let stack_bytes = MAX_CALL_DEPTH * STACK_FRAME_SIZE;
+         let mut stack_buf = match self.stack_pool.pop() {
+             Some(mut buf) if buf.len() == stack_bytes => {
+                 buf.fill(0);
+diff --git a/crates/lean-svm-jit/src/sbpf.rs b/crates/lean-svm-jit/src/sbpf.rs
+index a458db6..807bf99 100644
+--- a/crates/lean-svm-jit/src/sbpf.rs
++++ b/crates/lean-svm-jit/src/sbpf.rs
+@@ -28,9 +28,6 @@ impl Version {
+     pub const fn manual_stack_frame_bump(self) -> bool {
+         matches!(self, Self::V1 | Self::V2)
+     }
+-    pub const fn stack_frame_gaps(self) -> bool {
+-        matches!(self, Self::V0)
+-    }
+     pub const fn enable_pqr(self) -> bool {
+         matches!(self, Self::V2)
+     }
+diff --git a/crates/lean-svm-jit/src/sbpf_jit.rs b/crates/lean-svm-jit/src/sbpf_jit.rs
+index effee96..22c780e 100644
+--- a/crates/lean-svm-jit/src/sbpf_jit.rs
++++ b/crates/lean-svm-jit/src/sbpf_jit.rs
+@@ -9496,14 +9496,9 @@ fn emit_lazy_sw_call_hot(e: &mut FastEmitter, t: usize, sw_code: u8) {
+ #[inline(always)]
+ fn emit_transfer(e: &mut FastEmitter, target_pc: isize, fallthrough_pc: Option<usize>) {
+     if e.lazy_batch_mode {
+-        if e.lazy_sw_mode && e.callee_body_kind != CalleeFrameKind::Full {
+-            let needs_mat = target_pc < 0
+-                || (target_pc as usize) >= e.num_slots
+-                || e.callee_body_kind_at(target_pc as usize) != e.callee_body_kind;
+-            if needs_mat {
+-                if let Some(mlbl) = callee_materialize_lbl(e.callee_body_kind) {
+-                    e.call_hot(mlbl);
+-                }
++        if e.lazy_sw_mode {
++            if let Some(mlbl) = frame_needed_at(e, target_pc) {
++                e.call_hot(mlbl);
+                 if target_pc >= 0 && (target_pc as usize) < e.num_slots {
+                     emit_lazy_edge_hot(e, 0, 0, target_pc as usize);
+                 } else {
+@@ -9542,6 +9537,32 @@ fn emit_transfer(e: &mut FastEmitter, target_pc: isize, fallthrough_pc: Option<u
+     }
+ }
+ 
++/// The helper that gives a shrink-wrapped callee the frame of a plain call, if it is left for `target_pc`: code outside,
++/// or that was not compiled with it. It may run only once, as for some callees it moves `r10` by a frame.
++#[inline(always)]
++fn frame_needed_at(e: &FastEmitter, target_pc: isize) -> Option<u32> {
++    if e.callee_body_kind == CalleeFrameKind::Full
++        || (target_pc >= 0
++            && (target_pc as usize) < e.num_slots
++            && e.callee_body_kind_at(target_pc as usize) == e.callee_body_kind)
++    {
++        return None;
++    }
++    callee_materialize_lbl(e.callee_body_kind)
++}
++
++/// `emit_transfer`, after the callee got its frame if it needs one at `target_pc`. In a lazy batch `emit_transfer` sees
++/// to that itself.
++#[inline(always)]
++fn emit_transfer_with_frame(e: &mut FastEmitter, target_pc: isize, fallthrough_pc: Option<usize>) {
++    if !e.lazy_sw_mode {
++        if let Some(lbl) = frame_needed_at(e, target_pc) {
++            e.call_hot(lbl);
++        }
++    }
++    emit_transfer(e, target_pc, fallthrough_pc);
++}
++
+ /// Emit a native hardware-RSB `call rel32` to internal sBPF callee `target_pc`, followed by
+ /// return continuation `return_pc` (0 bytes if `fallthrough_pc == Some(return_pc)`!).
+ #[inline(always)]
+@@ -12033,23 +12054,7 @@ fn emit_sbpf_insn(
+         // ---- JMP64 ----
+         0x05 => {
+             let target_pc = (pc as isize) + 1 + (o16 as isize);
+-            if e.callee_body_kind != CalleeFrameKind::Full
+-                && (target_pc < 0
+-                    || (target_pc as usize) >= e.num_slots
+-                    || e.callee_body_kind_at(target_pc as usize) != e.callee_body_kind)
+-            {
+-                let mlbl = match e.callee_body_kind {
+-                    CalleeFrameKind::PureLeaf => LBL_MATERIALIZE_LEAF,
+-                    CalleeFrameKind::R6Only => LBL_MATERIALIZE_R6ONLY,
+-                    CalleeFrameKind::NoR69 => LBL_MATERIALIZE_NOR69,
+-                    CalleeFrameKind::R6Stack => LBL_MATERIALIZE_R6STACK,
+-                    CalleeFrameKind::R6R7 => LBL_MATERIALIZE_R6R7,
+-                    CalleeFrameKind::R6R7R8 => LBL_MATERIALIZE_R6R7R8,
+-                    CalleeFrameKind::Full => unreachable!(),
+-                };
+-                e.call_hot(mlbl);
+-            }
+-            emit_transfer(e, target_pc, fallthrough_pc);
++            emit_transfer_with_frame(e, target_pc, fallthrough_pc);
+             (1, true)
+         }
+         0x15 | 0x25 | 0x35 | 0x45 | 0x55 | 0x65 | 0x75 | 0xa5 | 0xb5 | 0xc5 | 0xd5 => {
+@@ -15852,23 +15857,7 @@ fn emit_block_body(
+                         }
+                         e.fast_rr(1, 0x01, xd, xb); // add rd, rb (sets CF = (rd <u ra) AND ZF = (rd == 0)!)
+                     }
+-                    let materialize_lbl = if e.callee_body_kind != CalleeFrameKind::Full
+-                        && (t_exit < 0
+-                            || (t_exit as usize) >= e.num_slots
+-                            || e.is_cold_target(t_exit as usize))
+-                    {
+-                        match e.callee_body_kind {
+-                            CalleeFrameKind::PureLeaf => Some(LBL_MATERIALIZE_LEAF),
+-                            CalleeFrameKind::R6Only => Some(LBL_MATERIALIZE_R6ONLY),
+-                            CalleeFrameKind::NoR69 => Some(LBL_MATERIALIZE_NOR69),
+-                            CalleeFrameKind::R6Stack => Some(LBL_MATERIALIZE_R6STACK),
+-                            CalleeFrameKind::R6R7 => Some(LBL_MATERIALIZE_R6R7),
+-                            CalleeFrameKind::R6R7R8 => Some(LBL_MATERIALIZE_R6R7R8),
+-                            CalleeFrameKind::Full => None,
+-                        }
+-                    } else {
+-                        None
+-                    };
++                    let materialize_lbl = frame_needed_at(e, t_exit);
+                     if !e.pure_leaf_zero_push
+                         && materialize_lbl.is_none()
+                         && (e.eager || e.lazy_batch_mode)
+@@ -21576,23 +21565,7 @@ fn emit_loop_optimized_block(
+         if e.global_rcx_r10 && need_loop_exit_rcx_restore {
+             e.emit_hot(X64Insn::Load64(Reg::Rcx, Reg::Rbp, HOST_R10_RBP_OFF));
+         }
+-        if e.callee_body_kind != CalleeFrameKind::Full
+-            && (target_pc < 0
+-                || (target_pc as usize) >= e.num_slots
+-                || e.callee_body_kind_at(target_pc as usize) != e.callee_body_kind)
+-        {
+-            let mlbl = match e.callee_body_kind {
+-                CalleeFrameKind::PureLeaf => LBL_MATERIALIZE_LEAF,
+-                CalleeFrameKind::R6Only => LBL_MATERIALIZE_R6ONLY,
+-                CalleeFrameKind::NoR69 => LBL_MATERIALIZE_NOR69,
+-                CalleeFrameKind::R6Stack => LBL_MATERIALIZE_R6STACK,
+-                CalleeFrameKind::R6R7 => LBL_MATERIALIZE_R6R7,
+-                CalleeFrameKind::R6R7R8 => LBL_MATERIALIZE_R6R7R8,
+-                CalleeFrameKind::Full => unreachable!(),
+-            };
+-            e.call_hot(mlbl);
+-        }
+-        emit_transfer(e, target_pc, ft);
++        emit_transfer_with_frame(e, target_pc, ft);
+     };
+ 
+     let cold_slow_loop = e.eager && !e.cold_emit_mode;
+diff --git a/crates/lean-svm-jit/src/syscalls.rs b/crates/lean-svm-jit/src/syscalls.rs
+index 8b69885..1440d70 100644
+--- a/crates/lean-svm-jit/src/syscalls.rs
++++ b/crates/lean-svm-jit/src/syscalls.rs
+@@ -383,6 +383,33 @@ pub unsafe extern "C" fn syscall_trampoline(ctx_ptr: u64) -> u32 {
+     refused
+ }
+ 
++/// Why Agave's `prepare_next_cpi_instruction` refuses a call to `callee` with `metas` (key, signer, writable), if it does:
++/// each account and the callee have to be accounts of the caller, and no account gets a privilege that it does not have
++/// there. What the metas of a repeated account ask for is taken together.
++fn refused_accounts(
++    caller: &[InvokeAccount],
++    metas: &[([u8; 32], bool, bool)],
++    pda_signers: &[[u8; 32]],
++    callee: &[u8; 32],
++) -> Option<u64> {
++    for (i, (key, _, _)) in metas.iter().enumerate() {
++        if metas[..i].iter().any(|m| m.0 == *key) {
++            continue;
++        }
++        let asks = |privilege: fn(&([u8; 32], bool, bool)) -> bool| metas[i..].iter().any(|m| m.0 == *key && privilege(m));
++        let held = |privilege: fn(&InvokeAccount) -> bool| caller.iter().any(|a| a.key == *key && privilege(a));
++        if !held(|_| true) {
++            return Some(SYSCALL_ERR_MISSING_ACCOUNT);
++        }
++        if (asks(|m| m.2) && !held(|a| a.is_writable))
++            || (asks(|m| m.1) && !held(|a| a.is_signer) && !pda_signers.contains(key))
++        {
++            return Some(SYSCALL_ERR_PRIVILEGE);
++        }
++    }
++    (!caller.iter().any(|a| a.key == *callee)).then_some(SYSCALL_ERR_MISSING_ACCOUNT)
++}
++
+ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32 {
+     let h = &SYSCALL_HASHES;
+     let hash = ctx.syscall_hash as u32;
+@@ -1579,13 +1606,16 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
+             return 1;
+         }
+ 
+-        // Exact Agave 4.x CPI `account_infos` translation cost: `(account_infos_len * 80) / 250`
+-        let account_infos_len = r3;
+-        if account_infos_len > 255 {
++        // Agave's order: the accounts of the instruction (`prepare_next_cpi_instruction`), then whether the infos can be
++        // read, then the cost of the infos.
++        if let Some(refusal) = refused_accounts(state.caller_accounts, &cpi_metas, &pda_signers, &callee_pid) {
++            state.custom_error = Some(refusal);
+             ctx.exit_code = ExitCode::SyscallAbort as u32;
+             return 1;
+         }
+-        if !consume_cu(ctx, (account_infos_len * 80) / 250) {
++        let account_infos_len = r3;
++        if account_infos_len > 255 {
++            ctx.exit_code = ExitCode::SyscallAbort as u32;
+             return 1;
+         }
+ 
+@@ -1605,6 +1635,10 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
+                 ctx.exit_code = ExitCode::AccessViolation as u32;
+                 return 1;
+             };
++            // `(account_infos_len * ACCOUNT_INFO_BYTE_SIZE) / cpi_bytes_per_unit`; nothing for no infos
++            if !consume_cu(ctx, (account_infos_len * 80) / 250) {
++                return 1;
++            }
+             info_keys.reserve(n_infos);
+             caller_info_lens.reserve(n_infos);
+             for i in 0..n_infos {
+@@ -1640,46 +1674,18 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
+             }
+         }
+ 
+-        // Agave `prepare_next_instruction`, then `translate_accounts`, in that order: every account
+-        // of the instruction is an account of the caller with enough privilege, so is the callee
+-        // program, and each non-executable account has an info. Those are synced around the call.
+-        let mut refusal = None;
+-        for &(pk, req_signer, req_writable) in &cpi_metas {
+-            let mut held = state.caller_accounts.iter().filter(|a| a.key == pk).peekable();
+-            if held.peek().is_none() {
+-                refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
+-                break;
+-            }
+-            let (signer, writable) = held.fold((false, false), |(s, w), a| {
+-                (s || a.is_signer, w || a.is_writable)
+-            });
+-            if (req_writable && !writable) || (req_signer && !signer && !pda_signers.contains(&pk)) {
+-                refusal = Some(SYSCALL_ERR_PRIVILEGE);
+-                break;
+-            }
+-        }
+-        if refusal.is_none() && !state.caller_accounts.iter().any(|a| a.key == callee_pid) {
+-            refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
+-        }
++        // Each non-executable account of the instruction has an info. Those are synced around the call.
+         let mut synced: Vec<[u8; 32]> = Vec::with_capacity(cpi_metas.len());
+-        if refusal.is_none() {
+-            for &(pk, _, _) in &cpi_metas {
+-                if state.caller_accounts.iter().any(|a| a.key == pk && a.account.executable)
+-                    || synced.contains(&pk)
+-                {
+-                    continue;
+-                }
+-                if !info_keys.contains(&pk) {
+-                    refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
+-                    break;
+-                }
+-                synced.push(pk);
++        for &(pk, _, _) in &cpi_metas {
++            if state.caller_accounts.iter().any(|a| a.key == pk && a.account.executable) || synced.contains(&pk) {
++                continue;
+             }
+-        }
+-        if refusal.is_some() {
+-            state.custom_error = refusal;
+-            ctx.exit_code = ExitCode::SyscallAbort as u32;
+-            return 1;
++            if !info_keys.contains(&pk) {
++                state.custom_error = Some(SYSCALL_ERR_MISSING_ACCOUNT);
++                ctx.exit_code = ExitCode::SyscallAbort as u32;
++                return 1;
++            }
++            synced.push(pk);
+         }
+         caller_info_lens.retain(|(pk, _)| synced.contains(pk));
+ 
+diff --git a/crates/lean-svm-jit/tests/agave_runtime_parity.rs b/crates/lean-svm-jit/tests/agave_runtime_parity.rs
+index 11d6ded..c6151c8 100644
+--- a/crates/lean-svm-jit/tests/agave_runtime_parity.rs
++++ b/crates/lean-svm-jit/tests/agave_runtime_parity.rs
+@@ -99,13 +99,14 @@ const FUNDS: u64 = 10_000_000;
+ #[derive(Debug, PartialEq)]
+ struct Outcome {
+     result: &'static str,
++    units: u64,
+     a: Option<(u64, usize, Address)>,
+     b: Option<(u64, usize, Address)>,
+ }
+ 
+ /// The two libraries spell errors differently; the named account errors must still match.
+ fn error_kind(error: &str) -> &'static str {
+-    ["MissingAccount", "UnbalancedInstruction"]
++    ["MissingAccount", "UnbalancedInstruction", "PrivilegeEscalation"]
+         .into_iter()
+         .find(|k| error.contains(k))
+         .unwrap_or("Err")
+@@ -136,12 +137,12 @@ macro_rules! run_on {
+         let ix = Instruction { program_id: addr(CALLER_ID), accounts, data: vec![] };
+         let msg = Message::new_with_blockhash(&[ix], Some(&payer.pubkey()), &svm.latest_blockhash());
+         let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), &[&payer]).unwrap();
+-        let result = match svm.send_transaction(tx) {
+-            Ok(_) => "Ok",
+-            Err(e) => error_kind(&format!("{:?}", e.err)),
++        let (result, units) = match svm.send_transaction(tx) {
++            Ok(meta) => ("Ok", meta.compute_units_consumed),
++            Err(e) => (error_kind(&format!("{:?}", e.err)), e.meta.compute_units_consumed),
+         };
+         let view = |a: Option<Account>| a.map(|a| (a.lamports, a.data.len(), a.owner));
+-        Outcome { result, a: view(svm.get_account(&addr(A_ID))), b: view(svm.get_account(&addr(B_ID))) }
++        Outcome { result, units, a: view(svm.get_account(&addr(A_ID))), b: view(svm.get_account(&addr(B_ID))) }
+     }};
+ }
+ 
+@@ -162,18 +163,24 @@ fn add_lamports(p: &mut Asm, account: i32, delta: i32) {
+     p.op(0x7b, 8, 2, 0, 0);
+ }
+ 
+-/// `sol_invoke_signed_c` to the callee, naming `metas` as writable and passing `infos`.
+-fn invoke(p: &mut Asm, metas: &[i32], infos: &[i32]) {
++/// At `fp - 64`, an instruction to the callee with `metas`: an account and its flags, 1 for writable and 0x100 for signer.
++fn store_instruction(p: &mut Asm, metas: &[(i32, i32)]) {
+     p.store_addr(-64, 6, CALLEE + KEY); // program id
+     p.store_addr(-56, 10, -128); // metas
+     p.store_imm(-48, metas.len() as i32);
+     p.store_addr(-40, 10, -16); // no data
+     p.store_imm(-32, 0);
+-    for (i, &account) in metas.iter().enumerate() {
++    for (i, &(account, flags)) in metas.iter().enumerate() {
+         let at = -128 + 16 * i as i16;
+         p.store_addr(at, 6, account + KEY);
+-        p.store_imm(at + 8, 1); // writable, not signer
++        p.store_imm(at + 8, flags);
+     }
++}
++
++/// `sol_invoke_signed_c` to the callee, naming `metas` as writable and passing `infos`.
++fn invoke(p: &mut Asm, metas: &[i32], infos: &[i32]) {
++    let writable: Vec<(i32, i32)> = metas.iter().map(|&account| (account, 1)).collect();
++    store_instruction(p, &writable);
+     for (i, &account) in infos.iter().enumerate() {
+         let at = -320 + 56 * i as i16;
+         p.store_addr(at, 6, account + KEY);
+@@ -308,6 +315,49 @@ fn invoke_at_stack_program_id(p: &mut Asm) {
+     p.syscall("sol_invoke_signed_c");
+ }
+ 
++/// Agave checks the accounts of a called instruction, then whether the infos can be read, and only then charges for the
++/// infos. So neither a refused call nor one with unreadable infos pays for them.
++#[test]
++fn a_call_pays_for_its_infos_after_its_accounts_are_checked() {
++    const WRITABLE: i32 = 1;
++    const SIGNER: i32 = 0x100;
++    // Keys that are no account of the caller: one that the transaction has, and one that it does not have.
++    let caller_program = A + OWNER - KEY;
++    let unknown = A + DATA - KEY;
++    let cases: [(&str, &[(i32, i32)], &str); 10] = [
++        ("allowed", &[(A, WRITABLE), (B, 0)], ""),
++        ("no accounts", &[], ""),
++        ("writable", &[(CALLEE, WRITABLE)], "PrivilegeEscalation"),
++        ("signer", &[(A, SIGNER)], "PrivilegeEscalation"),
++        ("second account", &[(A, WRITABLE), (B, SIGNER)], "PrivilegeEscalation"),
++        ("not passed to the caller", &[(caller_program, 0)], "MissingAccount"),
++        ("unknown", &[(unknown, 0)], "MissingAccount"),
++        ("not passed, then signer", &[(caller_program, 0), (A, SIGNER)], "MissingAccount"),
++        ("signer, then not passed", &[(A, SIGNER), (caller_program, 0)], "PrivilegeEscalation"),
++        // The privileges of a repeated account are asked for together, where it stands first.
++        ("repeated", &[(A, 0), (caller_program, 0), (A, SIGNER)], "PrivilegeEscalation"),
++    ];
++    for (case, metas, refused) in cases {
++        for infos in [0, 3, 4, 64, 255, 256] {
++            for unreadable in [0, 0x2_0000_0000 - 8] {
++                let code = caller(|p| {
++                    store_instruction(p, metas);
++                    p.addr(1, 10, -64);
++                    p.imm64(2, unreadable);
++                    p.op(0xb7, 3, 0, 0, infos);
++                    p.op(0xb7, 4, 0, 0, 0);
++                    p.op(0xb7, 5, 0, 0, 0);
++                    p.syscall("sol_invoke_signed_c");
++                });
++                let out = agree(&format!("{case}, {infos} infos at {unreadable:#x}"), &code, true);
++                if !refused.is_empty() {
++                    assert_eq!(out.result, refused, "{case}");
++                }
++            }
++        }
++    }
++}
++
+ #[test]
+ fn syscall_argument_checks_match() {
+     const HEAP: u64 = 0x3_0000_0000;
+diff --git a/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs b/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs
+index 560f834..be3ec6a 100644
+--- a/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs
++++ b/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs
+@@ -1248,6 +1248,7 @@ fn check_against_interpreter(name: &str, text: &[u8], entry: usize, mut regs: [u
+             assert_eq!(ctx.regs[..10], want.regs[..10], "{name}, lazy={lazy}: registers");
+             assert_eq!(m1, regions[1].1, "{name}, lazy={lazy}: account 1");
+             assert_eq!(m2, regions[2].1, "{name}, lazy={lazy}: account 2");
++            assert!(stack == regions[0].1, "{name}, lazy={lazy}: stack");
+         }
+     }
+ }
+@@ -1470,3 +1471,128 @@ fn issue16_random_fused_blocks_match_interpreter() {
+         check_against_interpreter(&format!("case {case}"), &text, 0, regs, &numbered_bytes(1), &numbered_bytes(101));
+     }
+ }
++
++// ============================================================================
++// Issue #67: a callee without a frame of its own that is left for code compiled elsewhere
++// ============================================================================
++
++/// The caller keeps values in r6..r9 and on its stack around three calls. The callee saves little or nothing, by what it
++/// uses, and leaves through `exit_shape` for a target near or far: far is outside the code that is compiled with it. There
++/// it uses all registers and its stack, so that they have to be as after a plain call.
++#[test]
++fn issue67_a_callee_is_left_in_every_way_near_and_far() {
++    const CALLEE: usize = 24;
++    // What the callee uses, which decides what is saved for it.
++    let uses: [(&str, &[u64]); 7] = [
++        ("nothing", &[]),
++        ("r6", &[enc(0xb7, 6, 0, 0, 61)]),
++        ("stack", &[enc(0x7b, 10, 1, -16, 0)]),
++        ("r6 and stack", &[enc(0xb7, 6, 0, 0, 61), enc(0x7b, 10, 1, -16, 0)]),
++        ("r6, r7", &[enc(0xb7, 6, 0, 0, 61), enc(0xb7, 7, 0, 0, 71)]),
++        ("r6, r7, r8", &[enc(0xb7, 6, 0, 0, 61), enc(0xb7, 7, 0, 0, 71), enc(0xb7, 8, 0, 0, 81)]),
++        ("all", &[enc(0xb7, 6, 0, 0, 61), enc(0xb7, 7, 0, 0, 71), enc(0xb7, 8, 0, 0, 81), enc(0xb7, 9, 0, 0, 91)]),
++    ];
++    // Code that jumps to the target or goes on behind it. `LEAVE` stands for the offset.
++    const LEAVE: i16 = i16::MAX;
++    let shapes: [(&str, &[u64]); 11] = [
++        ("ja", &[enc(0x05, 0, 0, LEAVE, 0)]),
++        ("jeq", &[enc(0x1d, 3, 4, LEAVE, 0)]),
++        ("jne, then ja", &[enc(0x5d, 3, 4, 1, 0), enc(0x05, 0, 0, LEAVE, 0)]),
++        ("loop, left at its head", &[enc(0x1d, 3, 4, LEAVE, 0), enc(0x07, 5, 0, 0, 1), enc(0xa5, 5, 0, -3, 15)]),
++        ("loop, left in the middle", &[
++            enc(0x07, 5, 0, 0, 1),
++            enc(0x1d, 5, 3, LEAVE, 0),
++            enc(0x07, 0, 0, 0, 3),
++            enc(0xa5, 5, 0, -4, 15),
++        ]),
++        ("loop, left at its end", &[enc(0x07, 5, 0, 0, 1), enc(0xa5, 5, 0, -2, 15), enc(0x05, 0, 0, LEAVE, 0)]),
++        ("loop over account bytes", &[
++            enc(0xbf, 0, 1, 0, 0),
++            enc(0x0f, 0, 5, 0, 0),
++            enc(0x71, 0, 0, 0, 0),
++            enc(0x1d, 0, 3, LEAVE, 0),
++            enc(0x07, 5, 0, 0, 1),
++            enc(0xa5, 5, 0, -6, 15),
++        ]),
++        ("loop that compares two accounts", &[
++            enc(0xbf, 0, 1, 0, 0),
++            enc(0x0f, 0, 5, 0, 0),
++            enc(0x71, 0, 0, 0, 0),
++            enc(0xbf, 4, 2, 0, 0),
++            enc(0x0f, 4, 5, 0, 0),
++            enc(0x71, 4, 4, 0, 0),
++            enc(0x5d, 0, 4, LEAVE, 0),
++            enc(0x07, 5, 0, 0, 1),
++            enc(0xa5, 5, 0, -9, 32),
++        ]),
++        ("length check", &[enc(0xa5, 3, 0, LEAVE, 4), enc(0x07, 3, 0, 0, -4), enc(0xbf, 0, 3, 0, 0)]),
++        ("overflow check", &[
++            enc(0xbf, 5, 3, 0, 0),
++            enc(0x0f, 5, 4, 0, 0),
++            enc(0xb7, 0, 0, 0, 1),
++            enc(0xad, 5, 3, 1, 0),
++            enc(0xb7, 0, 0, 0, 0),
++            enc(0x57, 0, 0, 0, 1),
++            enc(0x55, 0, 0, LEAVE, 0),
++            enc(0x15, 5, 0, 1, 0),
++            enc(0x07, 5, 0, 0, 1),
++        ]),
++        ("comparison as a number", &[
++            enc(0xb7, 0, 0, 0, 1),
++            enc(0x1d, 3, 4, 1, 0),
++            enc(0xb7, 0, 0, 0, 0),
++            enc(0x55, 0, 0, LEAVE, 0),
++        ]),
++    ];
++    for (used, prologue) in uses {
++        for (shape, code) in shapes {
++            for distance in [40usize, 255, 256, 300, 700] {
++                let mut text = vec![
++                    enc(0xb7, 6, 0, 0, 1006),
++                    enc(0xb7, 7, 0, 0, 1007),
++                    enc(0xb7, 8, 0, 0, 1008),
++                    enc(0xb7, 9, 0, 0, 1009),
++                    enc(0x7a, 10, 0, -8, 7),
++                ];
++                for round in 0..3 {
++                    text.push(enc(0xb7, 5, 0, 0, 0));
++                    text.push(enc(0x85, 0, 0, 0, CALLEE as i32));
++                    text.push(enc(0x7b, 10, 0, -24 - 8 * round, 0));
++                }
++                text.push(enc(0x79, 5, 10, -8, 0));
++                text.push(enc(0x95, 0, 0, 0, 0));
++                text.resize(CALLEE, enc(0x95, 0, 0, 0, 0));
++                text.extend(prologue);
++                for insn in code {
++                    let leave = (insn >> 16) as u16 as i16 == LEAVE;
++                    let off = (CALLEE + distance - text.len() - 1) as u64;
++                    text.push(if leave { (insn & !0xffff_0000) | (off << 16) } else { *insn });
++                }
++                text.push(enc(0x07, 0, 0, 0, 2));
++                text.resize(CALLEE + distance, enc(0x95, 0, 0, 0, 0));
++                text.extend([
++                    enc(0x7b, 10, 6, -8, 0),
++                    enc(0x7b, 10, 7, -16, 0),
++                    enc(0x7b, 10, 8, -32, 0),
++                    enc(0x7b, 10, 9, -40, 0),
++                    enc(0xb7, 6, 0, 0, 62),
++                    enc(0xb7, 7, 0, 0, 72),
++                    enc(0xb7, 8, 0, 0, 82),
++                    enc(0xb7, 9, 0, 0, 92),
++                    enc(0xb7, 0, 0, 0, 5),
++                    enc(0x95, 0, 0, 0, 0),
++                ]);
++                let text = pack(&text);
++                let (one, mut two) = (numbered_bytes(1), numbered_bytes(1));
++                two[20] = 0;
++                for (r3, r4) in [(0, 0), (9, 9), (9, 4), (3, 8), (u64::MAX, 2), (12, u64::MAX)] {
++                    let mut regs = [0u64; 11];
++                    regs[3] = r3;
++                    regs[4] = r4;
++                    let name = format!("callee uses {used}, {shape}, target {distance} on, r3 = {r3}, r4 = {r4}");
++                    check_against_interpreter(&name, &text, 0, regs, &one, &two);
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/lean-svm-jit/tests/memory_regions.rs b/crates/lean-svm-jit/tests/memory_regions.rs
+index 938befb..4133647 100644
+--- a/crates/lean-svm-jit/tests/memory_regions.rs
++++ b/crates/lean-svm-jit/tests/memory_regions.rs
+@@ -1,5 +1,6 @@
+ //! The data of each account is a region of its own (SIMD-0460): what loads, stores, merged accesses, syscalls and
+-//! calls may touch, compared with real `litesvm` in both JIT modes.
++//! calls may touch, compared with real `litesvm` in both JIT modes. So are the stack frames, which have no gap between
++//! them with it.
+ 
+ use agave_feature_set::{account_data_direct_mapping, syscall_parameter_address_restrictions, FeatureSet};
+ use agave_feature_set::virtual_address_space_adjustments;
+@@ -43,6 +44,30 @@ fn elf(ops: &[Op]) -> Vec<u8> {
+     [elf, text].concat()
+ }
+ 
++/// The same for sBPF v0, which needs a section for the code.
++fn elf_v0(ops: &[Op]) -> Vec<u8> {
++    let text = elf(ops).split_off(120);
++    let names = b"\0.text\0.shstrtab\0";
++    let (size, names_at) = (text.len() as u64, 120 + text.len() as u64);
++    let sections_at = (names_at + names.len() as u64).next_multiple_of(8);
++    let mut elf = vec![0u8; 120];
++    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
++    elf.extend([&text[..], names].concat());
++    elf.resize(sections_at as usize + 3 * 64, 0);
++    let mut put = |at: u64, v: u64, n: usize| elf[at as usize..][..n].copy_from_slice(&v.to_le_bytes()[..n]);
++    for (at, v, n) in [(16, 3, 2), (18, 247, 2), (20, 1, 4), (24, 120, 8), (32, 64, 8), (40, sections_at, 8), (52, 64, 2),
++        (54, 56, 2), (56, 1, 2), (58, 64, 2), (60, 3, 2), (62, 2, 2), (64, 1, 4), (68, 5, 4), (72, 120, 8), (80, 120, 8),
++        (88, 120, 8), (96, size, 8), (104, size, 8), (112, 8, 8)] {
++        put(at, v, n);
++    }
++    for (section, values) in [(1, [1 | 1 << 32, 6, 120, 120, size]), (2, [7 | 3 << 32, 0, 0, names_at, names.len() as u64])] {
++        for (i, v) in values.into_iter().enumerate() {
++            put(sections_at + section * 64 + 8 * i as u64, v, 8);
++        }
++    }
++    elf
++}
++
+ fn lddw(reg: u8, v: u64) -> [Op; 2] {
+     [(0x18, reg, 0, v as i32), (0, 0, 0, (v >> 32) as i32)]
+ }
+@@ -85,7 +110,10 @@ fn name_of(err: String) -> String {
+         name = name.strip_prefix(wrapper).unwrap_or(name);
+     }
+     let end = name.find(|c: char| !c.is_alphanumeric()).unwrap_or(name.len());
+-    name[..end].replace("AccessViolation", "ProgramFailedToComplete")
++    match &name[..end] {
++        "AccessViolation" | "CallDepthExceeded" => "ProgramFailedToComplete".to_string(),
++        other => other.to_string(),
++    }
+ }
+ 
+ fn key(n: usize) -> Address {
+@@ -109,7 +137,7 @@ macro_rules! send {
+ 
+ /// Runs every program on the same accounts, the way `with` gives its instruction data.
+ macro_rules! run_all {
+-    ($svm:expr, $programs:expr) => {{
++    ($svm:expr, $programs:expr, $elf:expr) => {{
+         let mut svm = $svm;
+         let payer = Keypair::new_from_array([3; 32]);
+         svm.airdrop(&payer.pubkey(), FUNDS).unwrap();
+@@ -124,7 +152,7 @@ macro_rules! run_all {
+                 let account = Account { lamports: FUNDS, data: vec![n as u8 + 1; len as usize], owner, ..Default::default() };
+                 svm.set_account(key(n), account).unwrap();
+             }
+-            svm.add_program(MINE, &elf(ops)).unwrap();
++            svm.add_program(MINE, &$elf(ops)).unwrap();
+             svm.expire_blockhash();
+             let result = send!(svm, MINE, vec![&payer], metas.clone(), vec![]);
+             let data: Vec<Vec<u8>> = (0..ACCOUNTS.len()).map(|n| svm.get_account(&key(n)).unwrap().data).collect();
+@@ -136,9 +164,13 @@ macro_rules! run_all {
+ 
+ /// Compares every program on both engines; returns how often each result was seen.
+ fn compare(programs: &[Vec<Op>]) -> std::collections::BTreeMap<String, usize> {
+-    let expected = run_all!(agave(), programs);
++    compare_as(elf, programs)
++}
++
++fn compare_as(elf: fn(&[Op]) -> Vec<u8>, programs: &[Vec<Op>]) -> std::collections::BTreeMap<String, usize> {
++    let expected = run_all!(agave(), programs, elf);
+     for mode in [JitMode::OnTheFly, JitMode::Eager] {
+-        let seen = run_all!(Jit::new().with_jit_mode(mode), programs);
++        let seen = run_all!(Jit::new().with_jit_mode(mode), programs, elf);
+         let cases = programs.iter().zip(&seen).zip(&expected);
+         let wrong: Vec<_> = cases.filter(|((_, seen), expected)| seen != expected).collect();
+         for ((ops, seen), expected) in wrong.iter().take(9) {
+@@ -320,3 +352,40 @@ fn a_call_changes_what_the_caller_may_touch() {
+     assert!(results[..6].iter().filter(|r| *r == "ok").count() == 5, "{results:?}");
+     assert!(results[11].contains("ExternalAccountDataModified"), "{results:?}");
+ }
++
++/// Each call gets the next 4096 bytes of the stack, 64 in all, in sBPF v0 as in v3.
++#[test]
++fn stack_frames_follow_each_other() {
++    const FRAME: i32 = 4096;
++    let account = lddw(3, data_at(&ACCOUNTS.map(|a| a.0), 0));
++    // Stores two words of the first frame in the account, where the test sees them.
++    let show = [(0x79, 0xa4, -8, 0), (0x7b, 0x43, 0, 0), (0x79, 0xa4, -4096, 0), (0x7b, 0x43, 8, 0)];
++    let at = |from_r10: i32| [(0xbf, 0xa2, 0, 0), (0x07, 2, 0, from_r10)];
++    let mut programs = Vec::new();
++    for frames in [-2, -1, 0, 1, 2, 62, 63, 64, 126, 127] {
++        for near in [-9, -8, -4, 0, 8] {
++            let target = at(frames * FRAME + near);
++            // The first frame writes there, and a called one does.
++            programs.push([&account[..], &target, &[(0x7a, 2, 0, 9)], &show, &EXIT].concat());
++            let call = [(0x7a, 10, -8, 7), (0x7a, 10, -4096, 8), (0x85, 0x10, 0, show.len() as i32 + 2)];
++            programs.push([&account[..], &call, &show, &EXIT, &target, &[(0x7a, 2, 0, 9)], &EXIT].concat());
++        }
++    }
++    for calls in [1, 2, 62, 63, 64, 65] {
++        // Every frame keeps how many calls are left, and adds it up on the way back.
++        programs.push(
++            [
++                &account[..],
++                &[(0xb7, 2, 0, calls), (0xb7, 5, 0, 0), (0x85, 0x10, 0, 3), (0x7b, 0x53, 0, 0)],
++                &EXIT,
++                &[(0x7b, 0x2a, -8, 0), (0x07, 2, 0, -1), (0x15, 2, 1, 0), (0x85, 0x10, 0, -4)],
++                &[(0x79, 0xa4, -8, 0), (0x0f, 0x45, 0, 0), (0x95, 0, 0, 0)],
++            ]
++            .concat(),
++        );
++    }
++    for elf in [elf, elf_v0] {
++        let counts = compare_as(elf, &programs);
++        assert!(counts["ok"] > 40 && counts.len() > 1);
++    }
++}

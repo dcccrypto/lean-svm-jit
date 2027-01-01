@@ -29,7 +29,11 @@ solana-signer = { version = "3", optional = true }
 solana-transaction = { version = "4", optional = true }
 
 [dev-dependencies]
-litesvm = "0.18.2"
+litesvm = "=0.18.5"
+serde_json = "1"
+base64 = "0.22"
+wincode = "0.6"
+solana-transaction = { version = "4", features = ["wincode"] }
 solana-keypair = "3"
 agave-feature-set = "4.3"
 ed25519-dalek = { version = "2", features = ["digest", "hazmat"] }
