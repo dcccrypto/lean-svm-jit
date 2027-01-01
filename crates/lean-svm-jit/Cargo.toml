@@ -120,6 +120,10 @@ name = "memory_regions"
 required-features = ["litesvm-compat"]
 
 [[test]]
+name = "call_targets"
+required-features = ["litesvm-compat"]
+
+[[test]]
 name = "lookup_tables"
 required-features = ["litesvm-compat"]
 
