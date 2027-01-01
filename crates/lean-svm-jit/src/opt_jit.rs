@@ -1359,9 +1359,8 @@ fn compile_block_opt<A: BodyAddrLookup + ?Sized>(
                     X64Insn::SubRR64(Reg::Rax, Reg::Rcx),
                 ]);
                 e.jcc(Cond::B, LBL_TRAP_CALLX);
-                e.emit(X64Insn::TestImm64(Reg::Rax, 7));
-                e.jcc(Cond::Ne, LBL_TRAP_CALLX);
                 e.emit_all(&[
+                    // Rounds an address inside an instruction down to its start, as Agave does.
                     X64Insn::ShrImm64(Reg::Rax, 3),
                     X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_NUM_SLOTS_OFF),
                     X64Insn::CmpRR64(Reg::Rax, Reg::Rcx),
@@ -1369,37 +1368,26 @@ fn compile_block_opt<A: BodyAddrLookup + ?Sized>(
                 e.jcc(Cond::Ae, LBL_TRAP_CALLX);
                 e.emit(X64Insn::Store64(Reg::R15, Reg::Rax, CTX_NEXT_PC_OFF));
                 emit_push_call_frame(ver, e, next_pc);
-                if eager_mode {
-                    e.emit_all(&[
-                        X64Insn::Load64(Reg::Rax, Reg::R15, CTX_NEXT_PC_OFF),
-                        X64Insn::ShlImm64(Reg::Rax, 3),
-                        X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_CALLX_TBL_OFF),
-                        X64Insn::AddRR64(Reg::Rcx, Reg::Rax),
-                        X64Insn::Load64(Reg::Rax, Reg::Rcx, 0),
-                        X64Insn::TestRR64(Reg::Rax, Reg::Rax),
-                    ]);
-                    e.jcc(Cond::E, LBL_TRAP_CALLX);
-                    e.emit(X64Insn::JmpReg(Reg::Rax));
-                } else {
-                    let miss_lbl = e.fresh_label();
-                    e.emit_all(&[
-                        X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_CALLX_TBL_OFF),
-                        X64Insn::TestRR64(Reg::Rcx, Reg::Rcx),
-                    ]);
-                    e.jcc(Cond::E, miss_lbl);
-                    e.emit_all(&[
-                        X64Insn::Load64(Reg::Rax, Reg::R15, CTX_NEXT_PC_OFF),
-                        X64Insn::ShlImm64(Reg::Rax, 3),
-                        X64Insn::AddRR64(Reg::Rcx, Reg::Rax),
-                        X64Insn::Load64(Reg::Rax, Reg::Rcx, 0),
-                        X64Insn::TestRR64(Reg::Rax, Reg::Rax),
-                    ]);
-                    e.jcc(Cond::E, miss_lbl);
-                    e.emit(X64Insn::JmpReg(Reg::Rax));
-                    e.label(miss_lbl);
-                    e.emit(X64Insn::StoreMemImm32(Reg::R15, CTX_EXIT_CODE_OFF, EXIT_CODE_CONTINUE));
-                    e.jmp(LBL_EPILOGUE);
-                }
+                // There is code for the target if it was compiled already, in eager mode if it is the
+                // first instruction of a block. Otherwise the host goes on from there.
+                let miss_lbl = e.fresh_label();
+                e.emit_all(&[
+                    X64Insn::Load64(Reg::Rcx, Reg::R15, CTX_CALLX_TBL_OFF),
+                    X64Insn::TestRR64(Reg::Rcx, Reg::Rcx),
+                ]);
+                e.jcc(Cond::E, miss_lbl);
+                e.emit_all(&[
+                    X64Insn::Load64(Reg::Rax, Reg::R15, CTX_NEXT_PC_OFF),
+                    X64Insn::ShlImm64(Reg::Rax, 3),
+                    X64Insn::AddRR64(Reg::Rcx, Reg::Rax),
+                    X64Insn::Load64(Reg::Rax, Reg::Rcx, 0),
+                    X64Insn::TestRR64(Reg::Rax, Reg::Rax),
+                ]);
+                e.jcc(Cond::E, miss_lbl);
+                e.emit(X64Insn::JmpReg(Reg::Rax));
+                e.label(miss_lbl);
+                e.emit(X64Insn::StoreMemImm32(Reg::R15, CTX_EXIT_CODE_OFF, EXIT_CODE_CONTINUE));
+                e.jmp(LBL_EPILOGUE);
             }
             SbpfInsn::Exit => {
                 let pop_lbl = e.fresh_label();
@@ -3165,6 +3153,13 @@ impl LazyProgramEngine {
             arena.reset().expect("reset lazy arena");
             self.trampoline_addr = Self::install_trampoline(arena, &self.trampoline_bytes)
                 .expect("reinstall shared trampoline");
+        }
+    }
+
+    /// Makes room for a program of `num_slots`, which an eager one needs only if it gets here.
+    pub(crate) fn reserve(&mut self, num_slots: usize) {
+        if self.body_addrs.len() < num_slots + 2 {
+            self.body_addrs = (0..num_slots + 2).map(|_| Default::default()).collect();
         }
     }
 
