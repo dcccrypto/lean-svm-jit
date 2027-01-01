@@ -2776,6 +2776,17 @@ impl FastEmitter {
     }
 
     #[inline(always)]
+    fn apply_rce_route(&mut self, pc: usize) {
+        if let Some(r) = rce_route_at(&self.rce_routes, pc).copied() {
+            self.rce_alias0[r.base_reg as usize] = r.alias0;
+            self.rce_alias1[r.base_reg as usize] = r.alias1;
+            if r.stack_off != STACK_OFF_UNKNOWN {
+                self.stack_reg_off[r.base_reg as usize] = r.stack_off;
+            }
+        }
+    }
+
+    #[inline(always)]
     fn vn_reset(&mut self) {
         self.vn_next = 10;
         self.vn_reg = [
@@ -17292,13 +17303,7 @@ fn emit_block_body(
                 let mut p = cur;
                 let mut f_step = step_idx;
                 while p < win.end_pc_excl {
-                    if let Some(r) = rce_route_at(&e.rce_routes, p).copied() {
-                        e.rce_alias0[r.base_reg as usize] = r.alias0;
-                        e.rce_alias1[r.base_reg as usize] = r.alias1;
-                        if r.stack_off != STACK_OFF_UNKNOWN {
-                            e.stack_reg_off[r.base_reg as usize] = r.stack_off;
-                        }
-                    }
+                    e.apply_rce_route(p);
                     e.superblock_cur_step = f_step;
                     e.cur_fault_step = f_step as u16;
                     if let Some(jcc_po) = e.pending_diamond_jcc.take() {
@@ -17547,6 +17552,8 @@ fn emit_block_body(
                             && e.rce_alias0[rx as usize] == STACK_OFF_UNKNOWN
                             && e.rce_alias1[rx as usize] == STACK_OFF_UNKNOWN
                         {
+                            // The store behind this `mov` is emitted here, not at the top of the loop.
+                            e.apply_rce_route(p + 1);
                             let (o1, d1, s1, off1, _, _) = read_raw_insn(text, p + 1);
                             if let Some((_, is_st, br, _, mo, w)) =
                                 decode_mem_meta(cfg.version, o1, d1, s1, off1)
