@@ -1,5 +1,7 @@
 #!/bin/bash
 n=0; bad=0
+cp Bytes/TransferSpec.lean M.lean
+if lake env lean M.lean > M.out 2>&1; then echo "M0: unchanged copy accepted"; else echo "M0: unchanged copy REJECTED"; head -5 M.out | cut -c1-300; exit 1; fi
 while IFS= read -r m; do
   n=$((n+1))
   sed "$m" Bytes/TransferSpec.lean > M.lean

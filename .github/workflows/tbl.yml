@@ -2,6 +2,12 @@ name: tbl
 on:
   push:
     branches: [tbl]
+concurrency:
+  group: tbl
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
   a:
     runs-on: ubuntu-latest
@@ -13,25 +19,25 @@ jobs:
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
       - run: git clone -q https://github.com/aeyakovenko/lean-svm-jit u1 && git -C u1 checkout -q 1233721
       - name: s1
-        run: cd t && lake build Bytes.Step Bytes.Elf Bytes.View 2>&1 | grep -v "deprecated\|if_neg\|if_pos\|^$\|i̵\|Hint\|apply\]\|Note:" | tail -60
+        run: cd t && bash b.sh Bytes.Step Bytes.Elf Bytes.View
       - name: s2
         if: always()
-        run: cd t && lake build Bytes.Transfer Bytes.TransferSpec 2>&1 | grep -A25 "error\|Built\|success" | cut -c1-600 | tail -80
+        run: cd t && bash b.sh Bytes.Transfer Bytes.TransferSpec
       - name: s3
         if: always()
-        run: cd t && lake build Bytes.TransferChecked 2>&1 | grep -A25 "error\|Built\|success" | cut -c1-700 | head -150
+        run: cd t && bash b.sh Bytes.TransferChecked
       - name: s4
         if: always()
-        run: cd t && python3 -I g/make_cases.py d/p.so cases.txt 300 && python3 -I g/make_cases.py d/p.so cases2.txt 300 checked
+        run: cd t/g && python3 -I make_cases.py ../d/p.so ../cases.txt 300 && python3 -I make_cases.py ../d/p.so ../cases2.txt 300 checked
       - name: s5
         if: always()
-        run: cd t && lake env lean Test.lean 2>&1 | tail -8 | cut -c1-600
+        run: cd t && lake env lean Test.lean > o.log 2>&1; r=$?; tail -8 o.log | cut -c1-600; exit $r
       - name: s6
         if: always()
-        run: cd t && lake env lean Test2.lean 2>&1 | tail -8 | cut -c1-600
+        run: cd t && lake env lean Test2.lean > o.log 2>&1; r=$?; tail -8 o.log | cut -c1-600; exit $r
       - name: s7
         if: always()
-        run: cd t && lake build Bytes 2>&1 | tail -3 && lake env lean Ax.lean 2>&1 | tr '\n' ' ' | sed 's/Bytes\./\nBytes./g' | cut -c1-300
+        run: cd t && bash b.sh Bytes && lake env lean Ax.lean > o.log 2>&1; r=$?; tr '\n' ' ' < o.log | sed 's/Bytes\./\nBytes./g' | cut -c1-300; exit $r
       - name: s8
         if: always()
         run: cd t && bash mut.sh
@@ -47,10 +53,10 @@ jobs:
           git clone -q https://github.com/aeyakovenko/lean-svm-jit u1 && git -C u1 checkout -q 1233721
           git clone -q https://github.com/aeyakovenko/lean-svm u2 && git -C u2 checkout -q b0afb62
       - name: s1
-        run: cd x && lake build Diff 2>&1 | grep -A20 "error\|success" | cut -c1-500 | tail -60
+        run: cd x && bash ../t/b.sh Diff
       - name: s2
         if: always()
-        run: cd t && python3 -I g/make_cases.py d/p.so cases.txt 300
+        run: cd t/g && python3 -I make_cases.py ../d/p.so ../cases.txt 300
       - name: s3
         if: always()
-        run: cd x && lake env lean DiffTest.lean 2>&1 | tail -50 | cut -c1-300
+        run: cd x && lake env lean DiffTest.lean > o.log 2>&1; r=$?; tail -50 o.log | cut -c1-300; exit $r

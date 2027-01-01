@@ -460,9 +460,12 @@ theorem store_stack {m : GuestMem} {inp stk : ByteArray} {x10 : UInt64} {fp : Na
   have ho : (withIn m d).stack.offsetOf a w.bytes = some off := stack_off L F.stD w.bytes a off ha hb
   have hw : (withIn m d).stack.writable = true := F.stW
   have hd : (withIn m d).stack.data = stk := F.stD
+  have hw' : m.stack.writable = true := F.stW
+  have hd' : m.stack.data = stk := F.stD
   unfold GuestMem.store
-  simp only [ho, hw, hd, if_true]
-  all_goals rfl
+  simp only [ho]
+  rw [if_pos hw', hd']
+  first | rfl | (cases m; rfl)
 
 theorem load_slot {m : GuestMem} {inp stk : ByteArray} {x10 : UInt64} {fp : Nat} (L : Layout m inp)
     (F : Frame m stk x10 fp) (k : Nat) (v : UInt64) (hk : 8 ≤ k ∧ k ≤ 4096) (d : ByteArray) :
