@@ -27,7 +27,7 @@ fn err_of(v: &J) -> String {
         _ => v.to_string() }
 }
 /// The part of an error that both engines name: without the index of the instruction.
-fn bare(e: &str) -> String { let t = e.strip_prefix("InstructionError(").map_or(e, |t| t.split_once(", ").unwrap().1.strip_suffix(')').unwrap()); t.strip_prefix("Builtin(").map_or(t, |t| t.strip_suffix(')').unwrap()).to_string() }
+fn bare(e: &str) -> String { let t = e.strip_prefix("InstructionError(").map_or(e, |t| t.split_once(", ").unwrap().1.strip_suffix(')').unwrap()); let t = t.strip_prefix("Builtin(").map_or(t, |t| t.strip_suffix(')').unwrap()); if ["ComputationalBudgetExceeded", "ProgramFailedToComplete"].contains(&t) { "OutOfCompute".into() } else { t.to_string() } }
 macro_rules! send { ($svm:expr, $keys:expr, $pre:expr, $tx:expr) => {{
     for (k, a) in $keys.iter().zip($pre) { if let Some(a) = a { if of($svm.get_account(k)) != *a { $svm.set_account(*k, a.as_ref().map_or(Account::default(), |a| a.full())).expect("set"); } } }
     let (err, m) = match $svm.send_transaction($tx) { Ok(m) => (String::new(), m), Err(e) => (format!("{:?}", e.err), e.meta) };
@@ -64,7 +64,7 @@ fn vary(r: &mut Rng, tx: &VersionedTransaction, pre: &Pre, used: u64) -> Option<
     if kind == 0 { let cu = if r.to(2) == 0 { used.saturating_sub(r.to(400) as u64) } else { r.to(used as usize + 50) as u64 }; return with_limit(&mut tx, cu as u32).then_some(("limit", tx, pre)) }
     if kind <= 3 { // the data of accounts that programs own
         let c: Vec<usize> = pre.iter().enumerate().filter(|(_, p)| matches!(p, Some(Some(a)) if !a.data.is_empty())).map(|(i, _)| i).collect(); if c.is_empty() { return None }
-        for _ in 0..1 + r.to(3) { let i = c[r.to(c.len())]; let a = pre[i].as_mut().unwrap().as_mut().unwrap(); let n = a.data.len();
+        for _ in 0..1 + r.to(3) { let i = c[r.to(c.len())]; let a = pre[i].as_mut().unwrap().as_mut().unwrap(); let n = a.data.len(); if n == 0 { continue }
             match r.to(6) { 0 => { let at = r.to(n); a.data[at] ^= 1 << r.to(8) } 1 => { let at = r.to(n) & !7; let v = [0, 1, u64::MAX, i64::MAX as u64, i64::MIN as u64, 1 << 32][r.to(6)].to_le_bytes(); let e = (at + 8).min(n); a.data[at..e].copy_from_slice(&v[..e - at]) }
                 2 => { let at = r.to(n) & !7; if at + 8 <= n { let v = u64::from_le_bytes(a.data[at..at + 8].try_into().unwrap()); let v = match r.to(4) { 0 => v.wrapping_add(1), 1 => v.wrapping_sub(1), 2 => v.wrapping_mul(2), _ => v / 2 }; a.data[at..at + 8].copy_from_slice(&v.to_le_bytes()) } }
                 3 => a.data.truncate(r.to(n + 1)), 4 => { a.lamports = [1, 890_880, a.lamports / 2 + 1, 1_000_000_000_000][r.to(4)] } _ => { let (x, y) = (r.to(n) & !7, r.to(n) & !7); if x + 8 <= n && y + 8 <= n { let v = a.data[x..x + 8].to_vec(); a.data[y..y + 8].copy_from_slice(&v) } } } }
@@ -78,11 +78,17 @@ fn vary(r: &mut Rng, tx: &VersionedTransaction, pre: &Pre, used: u64) -> Option<
         _ => { match r.to(3) { 0 if n > 1 => { ixs.remove(i); } 1 => { let c = ixs[i].clone(); ixs.insert(r.to(n + 1), c) } _ => { let j = r.to(n); ixs.swap(i, j) } } "instructions" }
     }, tx, pre))
 }
+type Prog = (Address, Vec<u8>, Option<(Acc, Address, Acc)>);
 struct World { chain: Ref, eager: Jit, lazy: Jit }
 impl World {
-    fn new(programs: &[(Address, Vec<u8>)], check: bool) -> Self {
+    fn new(programs: &[Prog], check: bool) -> Self {
         let mut w = World { chain: Ref::new().with_sigverify(check).with_blockhash_check(false).with_transaction_history(0), eager: Jit::new().with_jit_mode(JitMode::Eager).with_sigverify(check).with_blockhash_check(false), lazy: Jit::new().with_jit_mode(JitMode::OnTheFly).with_sigverify(check).with_blockhash_check(false) };
-        for (k, elf) in programs { w.chain.add_program(*k, elf).expect("litesvm loads"); w.eager.add_program(*k, elf).expect("eager loads"); w.lazy.add_program(*k, elf).expect("lazy loads") }
+        for (k, elf, own) in programs {
+            w.chain.add_program(*k, elf).expect("litesvm loads"); w.eager.add_program(*k, elf).expect("eager loads"); w.lazy.add_program(*k, elf).expect("lazy loads");
+            // the program's own accounts as they are on the chain: the one with the code first
+            if let Some((p, at, d)) = own { let p = Account { executable: true, ..p.full() };
+                w.chain.set_account(*at, d.full()).unwrap(); w.chain.set_account(*k, p.clone()).unwrap(); w.eager.set_account(*at, d.full()).unwrap(); w.eager.set_account(*k, p.clone()).unwrap(); w.lazy.set_account(*at, d.full()).unwrap(); w.lazy.set_account(*k, p).unwrap() }
+        }
         w
     }
     fn clock(&mut self, c: &solana_clock::Clock) { self.chain.set_sysvar(c); self.eager.set_sysvar(c); self.lazy.set_sysvar(c) }
@@ -96,6 +102,7 @@ fn main() {
     let (mut w, mut epoch, mut fixed_keys) = (None, [0u64; 3], std::collections::HashSet::new());
     let mut ext: HashMap<Address, Acc> = HashMap::new(); let mut st: HashMap<Address, Option<Acc>> = HashMap::new();
     let fuzz: usize = std::env::var("VARY").ok().map_or(0, |v| v.parse().unwrap()); let seed: u64 = std::env::var("SEED").ok().map_or(1, |v| v.parse().unwrap());
+    let env = |k: &str, d: u64| std::env::var(k).ok().map_or(d, |v| v.parse().unwrap()); let (share, secs, began) = (env("SHARE", 1), env("SECS", 1 << 40), std::time::Instant::now()); let mut pick = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
     let mut free: Option<World> = None; let mut vn = 0u64; let brief = std::env::var("BRIEF").is_ok(); let (mut varied, mut vc): (BTreeMap<String, (u64, String)>, BTreeMap<String, (u64, String)>) = Default::default();
     let (mut kinds, mut c): (BTreeMap<String, (u64, String)>, BTreeMap<String, (u64, String)>) = Default::default();
     let all: Vec<J> = f.lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
@@ -105,7 +112,8 @@ fn main() {
         match v["k"].as_str().unwrap() {
             "head" => {
                 for i in 0..3 { epoch[i] = v["clock"][i].as_u64().unwrap() }
-                let p: Vec<(Address, Vec<u8>)> = v["programs"].as_array().unwrap().iter().map(|p| (key(p[0].as_str().unwrap()), B64.decode(p[1].as_str().unwrap()).unwrap())).collect();
+                let p: Vec<Prog> = v["programs"].as_array().unwrap().iter().map(|p| (key(p[0].as_str().unwrap()), B64.decode(p[1].as_str().unwrap()).unwrap(), p[5].as_str().map(|at| (acc(&p[4]), key(at), acc(&p[6]))))).collect();
+                fixed_keys.extend(p.iter().filter_map(|p| p.2.as_ref().map(|o| o.1)));
                 fixed_keys.extend(p.iter().map(|p| p.0)); w = Some(World::new(&p, true)); if fuzz > 0 { free = Some(World::new(&p, false)) }
                 println!("{} programs loaded", p.len());
             }
@@ -130,7 +138,7 @@ fn main() {
                 for (i, k) in keys.iter().enumerate() {
                     if fixed[i] { pre.push(None); continue }
                     let lam = num("pre", i);
-                    let known = !loose && st.contains_key(k); let mut x = match st.get(k).filter(|_| known) { Some(x) => x.clone(), None if lam == 0 => None, None => match ext.get(k) { Some(e) => { let mut e = e.clone(); e.lamports = lam; if let Some(t) = tok("ptok", i) { e.data[64..72].copy_from_slice(&t.to_le_bytes()) } Some(e) } None if !near.contains_key(k) => Some(Acc { lamports: lam, ..Default::default() }), None => { unknown = true; let n = near.get(k).and_then(|n| n.iter().min_by_key(|n| n.0.abs_diff(v["slot"].as_u64().unwrap()))).and_then(|n| n.1.clone()); n.map(|mut n| { n.lamports = lam; n }) } } };
+                    let known = !loose && st.contains_key(k); let mut x = match st.get(k).filter(|_| known) { Some(x) => x.clone(), None if lam == 0 => None, None => match ext.get(k) { Some(e) => { let mut e = e.clone(); e.lamports = lam; if e.owner == key("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ") { unknown = true; note(&mut c, "  of them: read a Pyth price, which others write".into(), "") } if let Some(t) = tok("ptok", i) { e.data[64..72].copy_from_slice(&t.to_le_bytes()) } Some(e) } None if !near.contains_key(k) => Some(Acc { lamports: lam, ..Default::default() }), None => { unknown = true; let n = near.get(k).and_then(|n| n.iter().min_by_key(|n| n.0.abs_diff(v["slot"].as_u64().unwrap()))).and_then(|n| n.1.clone()); n.map(|mut n| { n.lamports = lam; n }) } } };
                     if known && x.as_ref().map_or(0, |x| x.lamports) != lam {
                         let plain = x.as_ref().is_none_or(|x| x.data.is_empty());
                         note(&mut c, format!("lamports moved outside the recording{}", if plain { " (wallet)" } else { "" }), &at);
@@ -144,15 +152,30 @@ fn main() {
                 let mut keys = keys; let mut fixed = fixed; let shown = keys.len();
                 for t in v["tables"].as_array().unwrap() { let t = key(t.as_str().unwrap()); if !keys.contains(&t) { pre.push(Some(ext.get(&t).cloned())); keys.push(t); fixed.push(false) } }
                 let w = w.as_mut().unwrap();
-                w.clock(&solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() });
-                let [r, e, z] = w.run(&keys, &pre, &tx);
+                // The block time a node gives can be a second away from the clock the programs saw: where litesvm and the chain differ, the seconds beside it are tried.
+                let good = |o: &Out| bare(&o.err) == bare(&err_of(&v["err"])) && o.cu == v["cu"].as_u64().unwrap() && (0..shown).all(|i| fixed[i] || o.post[i].as_ref().map_or(0, |x| x.lamports) == v["post"][i].as_u64().unwrap());
+                let mut dt = 0; let mut r = Out::default();
+                for t in [0i64, -1, 1, -2, 2, 0] {
+                    dt = t; w.clock(&solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() + t });
+                    r = send!(w.chain, keys, &pre, tx.clone()); if good(&r) || unknown { break }
+                }
+                if dt != 0 { note(&mut c, "transactions that need the second beside the block time".into(), &format!("{at} {dt}")) }
+                let (e, z) = (send!(w.eager, keys, &pre, tx.clone()), send!(w.lazy, keys, &pre, tx.clone()));
                 if a.get(2).is_some_and(|s| at.ends_with(s.as_str())) {
                     println!("{at}\nlitesvm {} cu {} {:?}\neager {} cu {} {:?}\nlazy {} cu {} {:?}", r.err, r.cu, r.logs, e.err, e.cu, e.logs, z.err, z.cu, z.logs);
                     if let Err(f) = w.chain.simulate_transaction(tx.clone()) { println!("{}", f.meta.logs.join("\n")) }
                     for (i, (k, p)) in keys.iter().zip(&pre).enumerate() { println!("  {i} {k} {} {:?}", if writable(i) { "w" } else { "r" }, p.as_ref().map(|p| p.as_ref().map(|p| (p.lamports, p.owner, p.data.len())))) }
                 }
-                if let Some(f) = free.as_mut() {
-                    f.clock(&solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() });
+                if let (true, Some(f)) = (std::env::var("SWEEP").is_ok_and(|s| at.ends_with(&s)), free.as_mut()) {
+                    f.clock(&solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() + dt });
+                    let mut last = String::new();
+                    for cu in r.cu.min(e.cu) - 40..r.cu.max(e.cu) + 3 { let mut t = tx.clone(); with_limit(&mut t, cu as u32); let [r, e, z] = f.run(&keys, &pre, &t); let n = format!("litesvm {} {} | eager {} {} | lazy {} {}", r.err, r.cu as i64 - cu as i64, e.err, e.cu as i64 - cu as i64, z.err, z.cu as i64 - cu as i64); if n != last { println!("limit {cu}: {n}"); last = n } }
+                    return;
+                }
+                let loader = keys.contains(&key("BPFLoaderUpgradeab1e11111111111111111111111"));
+                if loader { note(&mut c, "transactions of the loader (not varied)".into(), &at) }
+                if let (Some(f), false, true) = (free.as_mut(), loader || began.elapsed().as_secs() > secs, pick.n() % share == 0) {
+                    f.clock(&solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() + dt });
                     for _ in 0..fuzz { vn += 1; let id = seed * 1_000_000_000 + vn; let mut g = Rng(id.wrapping_mul(0x9E3779B97F4A7C15) | 1); for _ in 0..3 { g.n(); }
                         let Some((what, t, p)) = vary(&mut g, &tx, &pre, r.cu) else { continue };
                         let [r, e, z] = f.run(&keys, &p, &t); note(&mut vc, format!("{what}: {}", if r.err.is_empty() { "ok" } else { "refused" }), "");

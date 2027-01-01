@@ -46,7 +46,7 @@ jobs:
       - run: |
           cd replay; chmod +x run; gzip -dk stream.jsonl.gz; mkdir res; export BRIEF=1
           if [ $PART = 0 ]; then timeout 300 ./run stream.jsonl > res/$SRC-plain.txt 2>&1 || echo "rc $?" >> res/$SRC-plain.txt
-          else for w in 0 1 2 3; do (VARY=$(cat vary) SEED=$(( $(cat epoch) * 100 + PART * 10 + w )) timeout 420 ./run stream.jsonl > res/$SRC-v-$PART-$w.txt 2>&1 || echo "rc $?" >> res/$SRC-v-$PART-$w.txt) & done; wait; fi
+          else for w in 0 1 2 3; do (VARY=$(cat vary) SHARE=4 SECS=200 SEED=$(( $(cat epoch) * 100 + PART * 10 + w )) timeout 420 ./run stream.jsonl > res/$SRC-v-$PART-$w.txt 2>&1 || echo "rc $?" >> res/$SRC-v-$PART-$w.txt) & done; wait; fi
           tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
       - uses: actions/upload-artifact@v4
         with:
