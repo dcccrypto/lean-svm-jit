@@ -1,0 +1,20 @@
+name: runs-k
+on: { push: { branches: [runs-k] } }
+permissions: { contents: read }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: aeyakovenko/lean-svm-jit, ref: f764f149d52e471c56ccf80980b848df0f59fad5, path: tree }
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - env: { P: "${{ secrets.CLAIMS_K }}" }
+        run: openssl enc -d -aes-256-cbc -pbkdf2 -in t.enc -out tree/crates/lean-svm-jit/tests/t.rs -pass env:P
+      - run: (cd tree/crates/lean-svm-jit && cargo test --release --test t -- --nocapture --test-threads=1) > out.txt 2>&1; echo "rc $?" >> out.txt
+      - if: always()
+        run: openssl cms -encrypt -binary -aes256 -outform DER -in out.txt -out res.cms cert.pem
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: res, path: res.cms, retention-days: 14 }
