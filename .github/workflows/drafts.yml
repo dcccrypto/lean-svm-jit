@@ -5,36 +5,34 @@ on:
 permissions:
   contents: read
 jobs:
-  suite:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: [draft/recorded-exchange, draft/faster-calls-3, draft/faster-calls-on-fixes]
-        build: [release, debug]
-        exclude:
-          - {ref: draft/recorded-exchange, build: debug}
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ matrix.ref }}" }
-      - run: |
-          set +e; grep -m1 "model name" /proc/cpuinfo; cd crates/lean-svm-jit; rm -f tests/devnet_replay.rs
-          [ ${{ matrix.build }} = release ] && r=--release
-          cargo test $r --no-fail-fast > /tmp/o 2>&1
-          echo "SUITE ${{ matrix.ref }} ${{ matrix.build }}: $(grep -c '^test .* ok$' /tmp/o) ok, $(grep -c '^test .* FAILED$' /tmp/o) failed"
-          grep '^test .* FAILED$' /tmp/o | sort | md5sum; grep "^error" -A7 /tmp/o | head -20; grep -E "stack_and|every_program_starts|accounts_used|sha256" /tmp/o | head
-          grep '^test .* FAILED$' /tmp/o | sort | head -40
   breaks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: { path: p }
       - uses: actions/checkout@v4
-        with: { ref: draft/faster-calls-3, path: t }
+        with: { ref: draft/faster-calls-4, path: t }
       - run: |
           set +e; grep -m1 "model name" /proc/cpuinfo; cd t/crates/lean-svm-jit
           for m in none frames one-frame-less not-noted start-noted stack-longer after-call read-only no-add-back sha; do
-            git checkout -q src; [ $m = none ] || python3 ../../../p/p/mutants.py $m || continue
+            git checkout -q src; [ $m = none ] || python3 ../../../p/p/mutants.py $m || { echo "BREAK $m not applied"; continue; }
             timeout 300 cargo test --release --test stack_and_regions > /tmp/o 2>&1; grep "^error" -A5 /tmp/o | head -8 | grep -v "test failed"
             timeout 300 cargo test --release --lib sha256 > /tmp/p 2>&1; echo "BREAK $m: $(grep '^test result' /tmp/o | cut -c1-50) | sha $(grep '^test result' /tmp/p | cut -c1-24)"
           done
+  speed:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: draft/recorded-exchange, path: t, fetch-depth: 0 }
+      - run: |
+          set +e; grep -m1 "model name" /proc/cpuinfo; cd t; export CARGO_TARGET_DIR=$PWD/../target
+          cp -r crates/lean-svm-jit/tests/devnet_replay.rs crates/lean-svm-jit/tests/fixtures/percolator_devnet.bin.gz /tmp/
+          git fetch -q origin 3fadd19 draft/faster-calls-4 draft/everything-4 draft/runtime-logs 2>&1 | tail -1
+          b() { git checkout -q -f $2 && cp /tmp/devnet_replay.rs crates/lean-svm-jit/tests/ && cp /tmp/percolator_devnet.bin.gz crates/lean-svm-jit/tests/fixtures/ && (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9; x=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $x ../../../run-$1); git checkout -q -f .; }
+          b main 3fadd19; b faster origin/draft/faster-calls-4; b everything origin/draft/everything-4
+          git checkout -q -f origin/draft/recorded-exchange; cd crates/lean-svm-jit
+          for r in 1 2; do for v in main faster everything; do ../../../run-$v --nocapture --test-threads 1 $([ $r = 2 ] && echo speed) 2>&1 | grep -E "^test a_|panicked| ns," | sed "s/^/$v /"; done; done
