@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [3fadd19c66da1c635b949f6ded6639f69e94f50d, draft/recorded-exchange, draft/runtime-logs]
+        ref: [draft/runtime-logs]
     steps:
       - uses: actions/checkout@v4
         with:
