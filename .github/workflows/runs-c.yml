@@ -1,0 +1,27 @@
+name: runs-c
+on: { push: { branches: [runs-c] } }
+permissions: { contents: read }
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tree: "69", what: head }
+          - { tree: "70", what: head }
+          - { tree: "73", what: head }
+          - { tree: "74", what: head }
+          - { tree: base, what: suite }
+          - { tree: all, what: suite }
+          - { tree: all, what: fuzz }
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - run: bash run.sh ${{ matrix.tree }} ${{ matrix.what }} > steps.txt 2>&1; echo "rc $?" >> steps.txt
+      - if: always()
+        run: mkdir -p res; cp steps.txt res/; tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "res-${{ matrix.tree }}-${{ matrix.what }}", path: res.cms, retention-days: 14 }

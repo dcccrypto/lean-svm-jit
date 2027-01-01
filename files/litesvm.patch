@@ -1,0 +1,29 @@
+diff --git a/crates/lean-svm-jit/Cargo.lock b/crates/lean-svm-jit/Cargo.lock
+index 90f75bf..e6a966a 100644
+--- a/crates/lean-svm-jit/Cargo.lock
++++ b/crates/lean-svm-jit/Cargo.lock
+@@ -1484,9 +1484,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "litesvm"
+-version = "0.18.2"
++version = "0.18.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "22637a0a14832bbb20d7c397dfe2af3b5470a475b0645c0898a267ebfc706318"
++checksum = "ecc31a40e7a626eaa91e656ec4c7d2edd93ac8e952105af622fbf51e9aebba95"
+ dependencies = [
+  "agave-feature-set",
+  "agave-reserved-account-keys",
+diff --git a/crates/lean-svm-jit/Cargo.toml b/crates/lean-svm-jit/Cargo.toml
+index 46fd6e4..4dc2bd7 100644
+--- a/crates/lean-svm-jit/Cargo.toml
++++ b/crates/lean-svm-jit/Cargo.toml
+@@ -29,7 +29,7 @@ solana-signer = { version = "3", optional = true }
+ solana-transaction = { version = "4", optional = true }
+ 
+ [dev-dependencies]
+-litesvm = "0.18.2"
++litesvm = "=0.18.5"
+ solana-keypair = "3"
+ agave-feature-set = "4.3"
+ ed25519-dalek = { version = "2", features = ["digest", "hazmat"] }
