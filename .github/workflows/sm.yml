@@ -1,0 +1,20 @@
+name: sm
+on: { push: { branches: [runs], paths: ["sm/**"] } }
+permissions: { contents: read }
+jobs:
+  sm:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone -q https://github.com/aeyakovenko/lean-svm-jit repo && git -C repo checkout -q 1233721f
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: fuzz, key: "sm-${{ matrix.os }}" }
+      - run: cd fuzz && cargo build --release 2>&1 | tail -5
+      - run: |
+          mkdir -p res; (uname -m; git -C repo rev-parse HEAD; ./fuzz/target/release/jd --asm sm/cases.list; echo "rc $?") > res/cases.txt 2>&1
+          tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
+      - uses: actions/upload-artifact@v4
+        with: { name: "res-${{ matrix.os }}", path: res.cms, retention-days: 14 }
