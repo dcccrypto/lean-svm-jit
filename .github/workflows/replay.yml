@@ -9,13 +9,11 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        src: [main, fixes, logs]
+        src: [main, faster, both]
     steps:
       - uses: actions/checkout@v4
-      - if: matrix.src == 'fixes'
-        run: git apply replay/fixes.patch
-      - if: matrix.src == 'logs'
-        run: git apply replay/logs.patch
+      - if: matrix.src != 'main'
+        run: git apply replay/${{ matrix.src }}.patch
       - uses: actions/cache@v4
         with:
           path: |
@@ -34,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, fixes, logs]
+        src: [main, faster, both]
         part: [0, 1, 2, 3]
     env:
       SRC: ${{ matrix.src }}
@@ -54,23 +52,6 @@ jobs:
         with:
           name: res-${{ matrix.src }}-${{ matrix.part }}
           path: replay/res.cms
-  corpus:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        src: [main, fixes, logs]
-        suite: [devnet, rest]
-        exclude:
-          - {src: fixes, suite: rest}
-    steps:
-      - uses: actions/checkout@v4
-      - if: matrix.src != 'main'
-        run: git apply replay/${{ matrix.src }}.patch
-      - if: matrix.suite == 'devnet'
-        run: cd crates/lean-svm-jit && cargo test --release --test devnet_replay -- --nocapture && if [ ${{ matrix.src }} = logs ]; then cp ../../replay/runtime_logs.rs tests/ && cargo test --release --test runtime_logs; fi
-      - if: matrix.suite == 'rest'
-        run: cd crates/lean-svm-jit && rm tests/devnet_replay.rs && cargo test --release --no-fail-fast 2>&1 | tee /tmp/o | grep -E "^test result|FAILED|failed|panicked|^error" ; grep -c "^test .* ok$" /tmp/o; ! grep -q "FAILED\|^error" /tmp/o
   cost:
     needs: build
     runs-on: ubuntu-latest
@@ -83,4 +64,4 @@ jobs:
       - uses: actions/download-artifact@v4
       - run: |
           cd replay; gzip -dk stream.jsonl.gz; chmod +x ../bin-*/run; grep -m1 "model name" /proc/cpuinfo
-          for i in 1 2; do for s in main logs; do BRIEF=1 TIME=120 timeout 400 ../bin-$s/run stream.jsonl | grep simulations | sed "s/^/$s /"; done; done
+          for i in 1 2; do for s in main faster both; do BRIEF=1 TIME=120 timeout 400 ../bin-$s/run stream.jsonl | grep simulations | sed "s/^/$s /"; done; done

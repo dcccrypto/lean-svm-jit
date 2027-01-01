@@ -121,72 +121,199 @@ fn program_lines(logs: &[String]) -> Vec<&String> {
     logs.iter().filter(said).collect()
 }
 
-fn replay(mode: JitMode) {
+struct Sent {
+    clock: Clock,
+    tx: VersionedTransaction,
+    error: String,
+    units: u64,
+    fee: u64,
+    returned: Vec<u8>,
+    logs: Vec<String>,
+    _invoked: Invoked,
+    /// What the accounts hold afterwards, without programs and sysvars.
+    lamports: Vec<(Address, u64)>,
+}
+
+enum Event {
+    /// An account as it was before the next transaction, where something outside the recording wrote it.
+    Set(Address, Account),
+    Sent(Box<Sent>),
+    /// What a node gave for an account: the hash of its lamports, owner and data.
+    Read(Address, [u8; 32]),
+}
+
+struct Recording {
+    /// Each program with its account and the one that holds its code.
+    programs: Vec<[(Address, Account); 2]>,
+    events: Vec<Event>,
+}
+
+fn recording() -> Recording {
     let out = std::process::Command::new("gzip")
         .args(["-dc", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/percolator_devnet.bin.gz")])
         .output()
         .expect("gzip -dc");
     assert!(out.status.success());
     let mut r = Reader(&out.stdout);
-    let mut svm = LiteSVM::new().with_jit_mode(mode).with_blockhash_check(false);
     let (epoch_start_timestamp, epoch, leader_schedule_epoch) = (r.u64() as i64, r.u64(), r.u64());
-    for _ in 0..r.u32() {
-        let (program, account) = r.account();
-        let (programdata, code) = r.account();
-        svm.add_program(program, &code.data[45..]).expect("the program loads");
-        svm.set_account(programdata, code).unwrap();
-        svm.set_account(program, Account { executable: true, ..account }).unwrap();
-    }
-    let (mut transactions, mut units, mut checked) = (0, 0, 0);
-    for _ in 0..r.u32() {
-        match r.u8() {
-            // an account as it was before the next transaction, where something outside the recording wrote it
+    let programs = (0..r.u32())
+        .map(|_| {
+            let (program, code) = (r.account(), r.account());
+            [(program.0, Account { executable: true, ..program.1 }), code]
+        })
+        .collect();
+    let events = (0..r.u32())
+        .map(|_| match r.u8() {
             1 => {
                 let (key, account) = r.account();
-                svm.set_account(key, account).unwrap();
+                Event::Set(key, account)
             }
             2 => {
                 let (slot, unix_timestamp) = (r.u64(), r.u64() as i64);
-                svm.set_sysvar(&Clock { slot, epoch_start_timestamp, epoch, leader_schedule_epoch, unix_timestamp });
+                let clock = Clock { slot, epoch_start_timestamp, epoch, leader_schedule_epoch, unix_timestamp };
                 let tx = transaction(r.bytes());
-                let name = format!("{mode:?}, slot {slot}, {}", tx.signatures[0]);
-                let error = std::str::from_utf8(r.bytes()).unwrap();
-                let (cu, fee, returned) = (r.u64(), r.u64(), r.bytes());
-                let logs: Vec<String> = std::str::from_utf8(r.bytes()).unwrap().split('\n').map(String::from).collect();
+                let error = String::from_utf8(r.bytes().to_vec()).unwrap();
+                let (units, fee, returned) = (r.u64(), r.u64(), r.bytes().to_vec());
+                let logs = std::str::from_utf8(r.bytes()).unwrap().split('\n').map(String::from).collect();
                 let _invoked = invoked(&mut r);
-                let (result, meta) = match svm.send_transaction(tx) {
+                let mut lamports = vec![];
+                for _ in 0..r.u8() {
+                    if r.u8() == 0 {
+                        lamports.push((r.address(), r.u64()));
+                    }
+                }
+                Event::Sent(Box::new(Sent { clock, tx, error, units, fee, returned, logs, _invoked, lamports }))
+            }
+            3 => Event::Read(r.address(), r.array()),
+            tag => panic!("event {tag}"),
+        })
+        .collect();
+    assert!(r.0.is_empty());
+    Recording { programs, events }
+}
+
+/// litesvm and this `LiteSVM` take the same calls.
+macro_rules! deploy {
+    ($svm:expr, $recording:expr) => {
+        for [(program, account), (programdata, code)] in &$recording.programs {
+            $svm.add_program(*program, &code.data[45..]).expect("the program loads");
+            $svm.set_account(*programdata, code.clone()).unwrap();
+            $svm.set_account(*program, account.clone()).unwrap();
+        }
+    };
+}
+
+fn replay(mode: JitMode) {
+    let recording = recording();
+    let mut svm = LiteSVM::new().with_jit_mode(mode).with_blockhash_check(false);
+    deploy!(svm, recording);
+    let (mut transactions, mut units, mut checked) = (0, 0, 0);
+    for event in recording.events {
+        match event {
+            Event::Set(key, account) => svm.set_account(key, account).unwrap(),
+            Event::Sent(sent) => {
+                svm.set_sysvar(&sent.clock);
+                let name = format!("{mode:?}, slot {}, {}", sent.clock.slot, sent.tx.signatures[0]);
+                let (result, meta) = match svm.send_transaction(sent.tx) {
                     Ok(meta) => (String::new(), meta),
                     Err(e) => (format!("{:?}", e.err), e.meta),
                 };
                 let result = result.strip_prefix("Builtin(").and_then(|e| e.strip_suffix(')')).unwrap_or(&result);
-                assert_eq!(result, error, "result: {name}");
-                assert_eq!(meta.compute_units_consumed, cu, "compute units: {name}");
-                assert_eq!(meta.fee, fee, "fee: {name}");
-                if error.is_empty() {
-                    assert_eq!(meta.return_data.data, returned, "return data: {name}");
+                assert_eq!(result, sent.error, "result: {name}");
+                assert_eq!(meta.compute_units_consumed, sent.units, "compute units: {name}");
+                assert_eq!(meta.fee, sent.fee, "fee: {name}");
+                if sent.error.is_empty() {
+                    assert_eq!(meta.return_data.data, sent.returned, "return data: {name}");
                 }
-                assert_eq!(program_lines(&meta.logs), program_lines(&logs), "logs: {name}");
-                for _ in 0..r.u8() {
-                    if r.u8() == 0 {
-                        let (key, lamports) = (r.address(), r.u64());
-                        assert_eq!(svm.get_account(&key).map_or(0, |a| a.lamports), lamports, "lamports of {key}: {name}");
-                    }
+                assert_eq!(program_lines(&meta.logs), program_lines(&sent.logs), "logs: {name}");
+                for (key, lamports) in sent.lamports {
+                    assert_eq!(svm.get_account(&key).map_or(0, |a| a.lamports), lamports, "lamports of {key}: {name}");
                 }
                 transactions += 1;
-                units += cu;
+                units += sent.units;
             }
-            3 => {
-                let (key, hash) = (r.address(), r.array::<32>());
+            Event::Read(key, hash) => {
                 let a = svm.get_account(&key).unwrap_or_default();
                 let now = Sha256::hash_slices(&[&a.lamports.to_le_bytes(), &a.owner.to_bytes(), &a.data]);
                 assert_eq!(now, hash, "{mode:?}: {key} after {transactions} transactions");
                 checked += 1;
             }
-            tag => panic!("event {tag}"),
         }
     }
-    assert!(r.0.is_empty() && transactions > 0 && checked > 0);
+    assert!(transactions > 0 && checked > 0);
     println!("{mode:?}: {transactions} transactions, {units} compute units, {checked} accounts read from the chain");
+}
+
+/// The time of one simulation in ns (the best of three rounds of eight) and its compute units.
+macro_rules! time {
+    ($svm:expr, $tx:expr) => {{
+        let units = $svm.simulate_transaction($tx.clone()).map_or(0, |ok| ok.meta.compute_units_consumed);
+        let round = |_| {
+            let start = std::time::Instant::now();
+            for _ in 0..8 {
+                std::hint::black_box($svm.simulate_transaction($tx.clone()).is_ok());
+            }
+            start.elapsed().as_nanos() as u64 / 8
+        };
+        ((0..3).map(round).min().unwrap(), units)
+    }};
+}
+
+/// Every transaction at its place in the exchange's life, in litesvm and here. Signatures are not checked. Times count
+/// where all three use the chain's compute units.
+#[test]
+fn speed_of_a_recorded_exchange_next_to_litesvm() {
+    let recording = recording();
+    let mut reference = litesvm::LiteSVM::new().with_sigverify(false).with_blockhash_check(false);
+    let mut eager = LiteSVM::new().with_jit_mode(JitMode::Eager).with_sigverify(false).with_blockhash_check(false);
+    let mut lazy = LiteSVM::new().with_jit_mode(JitMode::OnTheFly).with_sigverify(false).with_blockhash_check(false);
+    deploy!(reference, recording);
+    deploy!(eager, recording);
+    deploy!(lazy, recording);
+    let (mut times, mut units, mut other) = (vec![], 0, 0);
+    for event in recording.events {
+        match event {
+            Event::Set(key, account) => {
+                reference.set_account(key, account.clone()).unwrap();
+                eager.set_account(key, account.clone()).unwrap();
+                lazy.set_account(key, account).unwrap();
+            }
+            Event::Sent(sent) => {
+                reference.set_sysvar(&sent.clock);
+                eager.set_sysvar(&sent.clock);
+                lazy.set_sysvar(&sent.clock);
+                let now = [time!(reference, sent.tx), time!(eager, sent.tx), time!(lazy, sent.tx)];
+                if now.iter().all(|t| t.1 == sent.units) {
+                    times.push(now.map(|t| t.0));
+                    units += sent.units;
+                } else {
+                    other += 1;
+                }
+                let _ = eager.send_transaction(sent.tx.clone());
+                let _ = lazy.send_transaction(sent.tx);
+                // all go on from the same accounts
+                for (key, _) in sent.lamports {
+                    reference.set_account(key, eager.get_account(&key).unwrap_or_default()).unwrap();
+                }
+            }
+            Event::Read(..) => {}
+        }
+    }
+    let n = times.len();
+    assert!(n > 0);
+    println!("{n} transactions of {} compute units on average ({other} left out)", units / n as u64);
+    for (i, name) in ["litesvm", "eager", "lazy"].into_iter().enumerate() {
+        let mut each: Vec<u64> = times.iter().map(|t| t[i]).collect();
+        each.sort();
+        let (sum, base): (u64, u64) = (each.iter().sum(), times.iter().map(|t| t[0]).sum());
+        println!(
+            "{name:8} mean {:6} ns, median {:6} ns, p99 {:6} ns, {:.2} x litesvm",
+            sum / n as u64,
+            each[n / 2],
+            each[n * 99 / 100],
+            base as f64 / sum as f64
+        );
+    }
 }
 
 #[test]
