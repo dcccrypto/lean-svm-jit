@@ -25,3 +25,10 @@ a = 'let cap = min_bytes.max(SLAB_CAP);'
 j = s.index(a, i)
 s = s[:j] + 'let cap = (min_bytes + 4095) & !4095;' + s[j + len(a):]
 open(p, 'w').write(s)
+if sys.argv[2] == 'ctl2':
+    p = sys.argv[1] + '/crates/lean-svm-jit/src/aarch64_jit.rs'
+    s = open(p).read()
+    a = 'if len == 0 {'
+    i = s.index('unsafe fn clear_icache')
+    j = s.index(a, i)
+    open(p, 'w').write(s[:j] + 'if true {' + s[j + len(a):])
