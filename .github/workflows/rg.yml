@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           git clone -q https://github.com/aeyakovenko/lean-svm-jit rg/repo && git -C rg/repo checkout -q 3fadd19
-          d=rg/repo/crates/lean-svm-jit; mkdir -p $d/examples; cp rg/regfuzz.rs $d/examples/; cp rg/Cargo.toml rg/Cargo.lock $d/
+          d=rg/repo/crates/lean-svm-jit; mkdir -p $d/examples; cp rg/regfuzz.rs $d/examples/; cp rg/manifest.toml $d/Cargo.toml; cp rg/manifest.lock $d/Cargo.lock
           if [ ${{ matrix.name }} = ctl ]; then
             grep -c 'AccessRun::accesses(insns, tag)$' $d/src/memory.rs
             sed -i 's/AccessRun::accesses(insns, tag)$/AccessRun::accesses(insns, tag).take(1)/' $d/src/memory.rs
