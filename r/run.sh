@@ -36,6 +36,6 @@ python3 tool/make_cases.py build/token.so lean/cases2.txt 300 checked
 
 if [ "${1:-}" != "--no-model" ]; then
   echo "== 6"
-  (cd model && { lake build Diff > ../build/model.log 2>&1 || { grep -A30 "error" ../build/model.log | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 ../build/model.log && lake env lean DiffTest.lean)
+  (cd model && { lake build Diff > ../build/model.log 2>&1 || { grep -A30 "error" ../build/model.log | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 ../build/model.log && lake env lean DiffTest.lean && lake env lean DiffTest2.lean)
 fi
 echo "== done"
