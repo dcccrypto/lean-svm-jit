@@ -46,6 +46,7 @@ fn compare(x: &Out, y: &Out, fixed: &[bool]) -> Vec<String> {
     if x.logs != y.logs { o.push(format!("logs{}", if x.err.is_empty() { "" } else { " of a failed one" })) }
     o
 }
+fn unb58(s: &str) -> Vec<u8> { let a = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"; let mut o: Vec<u8> = vec![]; for c in s.bytes() { let mut n = a.iter().position(|x| *x == c).unwrap(); for b in o.iter_mut() { n += *b as usize * 58; *b = n as u8; n >>= 8 } while n > 0 { o.push(n as u8); n >>= 8 } } o.extend(s.bytes().take_while(|c| *c == b'1').map(|_| 0)); o.reverse(); o }
 struct Rng(u64);
 impl Rng {
     fn n(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0.wrapping_mul(0x2545F4914F6CDD1D) >> 11 }
@@ -79,6 +80,14 @@ fn vary(r: &mut Rng, tx: &VersionedTransaction, pre: &Pre, used: u64) -> Option<
     }, tx, pre))
 }
 type Prog = (Address, Vec<u8>, Option<(Acc, Address, Acc)>);
+/// Writes the part of the recording that is known in full, for `tests/devnet_replay.rs`.
+#[derive(Default)]
+struct Corpus { b: Vec<u8>, n: u32, txs: usize, given: HashMap<Address, Option<Acc>>, dirty: std::collections::HashSet<Address>, max: usize }
+impl Corpus {
+    fn bytes(&mut self, v: &[u8]) { self.b.extend((v.len() as u32).to_le_bytes()); self.b.extend(v) }
+    fn acc(&mut self, k: &Address, a: &Option<Acc>) { self.b.extend(k.to_bytes()); let a = a.clone().unwrap_or_default(); self.b.extend(a.lamports.to_le_bytes()); self.b.extend(a.owner.to_bytes()); self.bytes(&a.data) }
+}
+fn digest(a: &Option<Acc>) -> [u8; 32] { let a = a.clone().unwrap_or_default(); lean_svm_jit::crypto::Sha256::hash_slices(&[&a.lamports.to_le_bytes(), &a.owner.to_bytes(), &a.data]) }
 struct World { chain: Ref, eager: Jit, lazy: Jit }
 impl World {
     fn new(programs: &[Prog], check: bool) -> Self {
@@ -103,6 +112,9 @@ fn main() {
     let mut ext: HashMap<Address, Acc> = HashMap::new(); let mut st: HashMap<Address, Option<Acc>> = HashMap::new();
     let fuzz: usize = std::env::var("VARY").ok().map_or(0, |v| v.parse().unwrap()); let seed: u64 = std::env::var("SEED").ok().map_or(1, |v| v.parse().unwrap());
     let env = |k: &str, d: u64| std::env::var(k).ok().map_or(d, |v| v.parse().unwrap()); let (share, secs, began) = (env("SHARE", 1), env("SECS", 1 << 40), std::time::Instant::now()); let mut pick = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+    let mut cp = Corpus { max: env("CORPUS", 0) as usize, ..Default::default() }; let mut head = vec![];
+    let (mut spent, mut timed) = (0u64, 0u64);
+    let mut carried: HashMap<Address, Option<Acc>> = HashMap::new();
     let mut free: Option<World> = None; let mut vn = 0u64; let brief = std::env::var("BRIEF").is_ok(); let (mut varied, mut vc): (BTreeMap<String, (u64, String)>, BTreeMap<String, (u64, String)>) = Default::default();
     let (mut kinds, mut c): (BTreeMap<String, (u64, String)>, BTreeMap<String, (u64, String)>) = Default::default();
     let all: Vec<J> = f.lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
@@ -114,7 +126,9 @@ fn main() {
                 for i in 0..3 { epoch[i] = v["clock"][i].as_u64().unwrap() }
                 let p: Vec<Prog> = v["programs"].as_array().unwrap().iter().map(|p| (key(p[0].as_str().unwrap()), B64.decode(p[1].as_str().unwrap()).unwrap(), p[5].as_str().map(|at| (acc(&p[4]), key(at), acc(&p[6]))))).collect();
                 fixed_keys.extend(p.iter().filter_map(|p| p.2.as_ref().map(|o| o.1)));
-                fixed_keys.extend(p.iter().map(|p| p.0)); w = Some(World::new(&p, true)); if fuzz > 0 { free = Some(World::new(&p, false)) }
+                fixed_keys.extend(p.iter().map(|p| p.0)); w = Some(World::new(&p, true));
+                if cp.max > 0 { for e in epoch { cp.b.extend(e.to_le_bytes()) } let p: Vec<&Prog> = p.iter().filter(|p| p.2.is_some()).collect(); cp.b.extend((p.len() as u32).to_le_bytes());
+                    for (k, _, o) in p { let (p, at, d) = o.as_ref().unwrap(); cp.acc(k, &Some(p.clone())); cp.acc(at, &Some(d.clone())) } head = std::mem::take(&mut cp.b) } if fuzz > 0 || env("TIME", 0) > 0 { free = Some(World::new(&p, false)) }
                 println!("{} programs loaded", p.len());
             }
             "ext" => { ext.insert(key(v["key"].as_str().unwrap()), acc(&v["a"])); }
@@ -124,6 +138,7 @@ fn main() {
                     Some(Some(x)) if now.as_ref().is_some_and(|n| n.lamports == x.lamports && n.data.len() == x.data.len() && x.data.chunks(8).zip(n.data.chunks(8)).all(|(a, b)| a == b || a.len() == 8 && { let (a, b) = (u64::from_le_bytes(a.try_into().unwrap()), u64::from_le_bytes(b.try_into().unwrap())); a.abs_diff(b) == 1 && (1_790_000_000..1_800_000_000).contains(&b) })) => note(&mut c, "snapshot: equal but for a clock second (block time and clock differ)".into(), ""),
                     Some(x) => { let d: Vec<String> = match (x, &now) { (Some(x), Some(n)) => x.data.iter().zip(&n.data).enumerate().filter(|(_, (a, b))| a != b).map(|(i, (a, b))| format!("{i}:{a:02x}/{b:02x}")).collect(), _ => vec![] };
                         note(&mut c, "snapshot: DIFFERENT from the chain".into(), &format!("{k} slot {}", v["slot"])); println!("different {k} slot {} lamports {:?} / {:?} {}", v["slot"], x.as_ref().map(|x| x.lamports), now.as_ref().map(|x| x.lamports), d[..d.len().min(14)].join(" ")) } }
+                if cp.max > cp.txs && cp.dirty.remove(&k) && cp.given.get(&k) == Some(&now) { cp.n += 1; cp.b.push(3); cp.b.extend(k.to_bytes()); cp.b.extend(digest(&now)); note(&mut c, "corpus: accounts checked against the chain".into(), "") }
                 st.insert(k, now);
             }
             _ => {
@@ -138,7 +153,7 @@ fn main() {
                 for (i, k) in keys.iter().enumerate() {
                     if fixed[i] { pre.push(None); continue }
                     let lam = num("pre", i);
-                    let known = !loose && st.contains_key(k); let mut x = match st.get(k).filter(|_| known) { Some(x) => x.clone(), None if lam == 0 => None, None => match ext.get(k) { Some(e) => { let mut e = e.clone(); e.lamports = lam; if e.owner == key("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ") { unknown = true; note(&mut c, "  of them: read a Pyth price, which others write".into(), "") } if let Some(t) = tok("ptok", i) { e.data[64..72].copy_from_slice(&t.to_le_bytes()) } Some(e) } None if !near.contains_key(k) => Some(Acc { lamports: lam, ..Default::default() }), None => { unknown = true; let n = near.get(k).and_then(|n| n.iter().min_by_key(|n| n.0.abs_diff(v["slot"].as_u64().unwrap()))).and_then(|n| n.1.clone()); n.map(|mut n| { n.lamports = lam; n }) } } };
+                    let known = !loose && st.contains_key(k); let mut x = match st.get(k).filter(|_| known).or(carried.get(k).filter(|c| loose && c.as_ref().map_or(0, |c| c.lamports) == lam)) { Some(x) => x.clone(), None if lam == 0 => None, None => match ext.get(k) { Some(e) => { let mut e = e.clone(); e.lamports = lam; if e.owner == key("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ") { unknown = true; note(&mut c, "  of them: read a Pyth price, which others write".into(), "") } if let Some(t) = tok("ptok", i) { e.data[64..72].copy_from_slice(&t.to_le_bytes()) } Some(e) } None if !near.contains_key(k) => Some(Acc { lamports: lam, ..Default::default() }), None => { unknown = true; let n = near.get(k).and_then(|n| n.iter().min_by_key(|n| n.0.abs_diff(v["slot"].as_u64().unwrap()))).and_then(|n| n.1.clone()); n.map(|mut n| { n.lamports = lam; n }) } } };
                     if known && x.as_ref().map_or(0, |x| x.lamports) != lam {
                         let plain = x.as_ref().is_none_or(|x| x.data.is_empty());
                         note(&mut c, format!("lamports moved outside the recording{}", if plain { " (wallet)" } else { "" }), &at);
@@ -164,12 +179,12 @@ fn main() {
                 if a.get(2).is_some_and(|s| at.ends_with(s.as_str())) {
                     println!("{at}\nlitesvm {} cu {} {:?}\neager {} cu {} {:?}\nlazy {} cu {} {:?}", r.err, r.cu, r.logs, e.err, e.cu, e.logs, z.err, z.cu, z.logs);
                     if let Err(f) = w.chain.simulate_transaction(tx.clone()) { println!("{}", f.meta.logs.join("\n")) }
-                    for (i, (k, p)) in keys.iter().zip(&pre).enumerate() { println!("  {i} {k} {} {:?}", if writable(i) { "w" } else { "r" }, p.as_ref().map(|p| p.as_ref().map(|p| (p.lamports, p.owner, p.data.len())))) }
+                    for (i, (k, p)) in keys.iter().zip(&pre).enumerate() { if fixed[i] { let f = |a: Option<Account>| a.map(|a| (a.lamports, a.executable, a.data.len())); println!("     litesvm {:?} eager {:?}", f(w.chain.get_account(k)), f(w.eager.get_account(k))) } println!("  {i} {k} {} {:?}", if writable(i) { "w" } else { "r" }, p.as_ref().map(|p| p.as_ref().map(|p| (p.lamports, p.owner, p.data.len())))) }
                 }
                 if let (true, Some(f)) = (std::env::var("SWEEP").is_ok_and(|s| at.ends_with(&s)), free.as_mut()) {
                     f.clock(&solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() + dt });
                     let mut last = String::new();
-                    for cu in r.cu.min(e.cu) - 40..r.cu.max(e.cu) + 3 { let mut t = tx.clone(); with_limit(&mut t, cu as u32); let [r, e, z] = f.run(&keys, &pre, &t); let n = format!("litesvm {} {} | eager {} {} | lazy {} {}", r.err, r.cu as i64 - cu as i64, e.err, e.cu as i64 - cu as i64, z.err, z.cu as i64 - cu as i64); if n != last { println!("limit {cu}: {n}"); last = n } }
+                    for cu in env("FROM", r.cu.min(e.cu) - 40)..env("TO", r.cu.max(e.cu) + 3) { let mut t = tx.clone(); with_limit(&mut t, cu as u32); let [r, e, z] = f.run(&keys, &pre, &t); let n = format!("litesvm {} {} | eager {} {} | lazy {} {}", r.err, r.cu as i64 - cu as i64, e.err, e.cu as i64 - cu as i64, z.err, z.cu as i64 - cu as i64); if n != last { println!("limit {cu}: {n}"); last = n; if r.err.is_empty() != e.err.is_empty() { println!("  ONE RUNS, ONE DOES NOT") } } }
                     return;
                 }
                 let loader = keys.contains(&key("BPFLoaderUpgradeab1e11111111111111111111111"));
@@ -181,6 +196,9 @@ fn main() {
                         let [r, e, z] = f.run(&keys, &p, &t); note(&mut vc, format!("{what}: {}", if r.err.is_empty() { "ok" } else { "refused" }), "");
                         for (n, o) in [("eager", &e), ("lazy", &z)] { for d in compare(&r, o, &fixed) { let more = if d.starts_with("logs") { first_diff(&r.logs, &o.logs) } else { format!("cu {} / {} err {} / {}", r.cu, o.cu, r.err, o.err) }; note(&mut varied, format!("{n}: {d}"), &format!("{what} {id} {at} {more}")) } } }
                 }
+                if let (1.., Some(f), false) = (env("TIME", 0), free.as_mut(), unknown) { // mean time of one simulation, signatures not checked
+                    w.clock(&f.lazy.get_sysvar()); f.run(&keys, &pre, &tx); for (k, p) in keys.iter().zip(&pre) { if let Some(p) = p { f.lazy.set_account(*k, p.as_ref().map_or(Account::default(), |a| a.full())).unwrap() } }
+                    let t = std::time::Instant::now(); for _ in 0..env("TIME", 0) { std::hint::black_box(f.lazy.simulate_transaction(tx.clone()).is_ok()); } spent += t.elapsed().as_nanos() as u64; timed += env("TIME", 0) }
                 // the chain itself: result, units, fee, logs, return data, lamports and token amounts after
                 let ch = Out { err: err_of(&v["err"]), cu: v["cu"].as_u64().unwrap(), fee: v["fee"].as_u64().unwrap(), logs: v["logs"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).filter(|l| said(l)).collect(), ret: v["ret"]["data"][0].as_str().map_or(vec![], |s| B64.decode(s).unwrap()), post: vec![] };
                 let mut same = true; let how = if unknown { "taken state, " } else { "" };
@@ -194,12 +212,25 @@ fn main() {
                     for d in d { let more = if d.starts_with("logs") { first_diff(&ch.logs, &o.logs) } else if d.starts_with("CU") { format!("{} / {}", ch.cu, o.cu) } else if d == "FEE" { format!("{} / {}", ch.fee, o.fee) } else { String::new() }; note(&mut kinds, format!("{how}chain / {n}: {d}"), &format!("{at} {more}")) }
                 }
                 for (n, o) in [("eager", &e), ("lazy", &z)] { let d = compare(&r, o, &fixed); if d.is_empty() { note(&mut c, format!("{n}: as litesvm"), "") } for d in d { let more = if d.starts_with("logs") { first_diff(&r.logs, &o.logs) } else { format!("cu {} / {}", r.cu, o.cu) }; note(&mut kinds, format!("litesvm / {n}: {d}"), &format!("{at} {more}")) } }
+                let whole = same && ch.logs == r.logs; 
+                if loose && whole { note(&mut c, "history before the window, outcome as the chain's".into(), &at) }
                 note(&mut c, format!("chain result: {}", if ch.err.is_empty() { "ok".into() } else { ch.err.clone() }), &at);
+                if loose && whole { for (i, k) in keys.iter().enumerate().take(shown) { if !fixed[i] { carried.insert(*k, r.post[i].clone()); } } }
+                if cp.max > cp.txs && whole && [&e, &z].iter().all(|o| compare(&r, o, &fixed).is_empty()) {
+                    for (i, k) in keys.iter().enumerate() { if let Some(p) = &pre[i] { if cp.given.get(k).unwrap_or(&None) != p { cp.n += 1; cp.b.push(1); cp.acc(k, p); } } }
+                    cp.n += 1; cp.txs += 1; cp.b.push(2); cp.b.extend(v["slot"].as_u64().unwrap().to_le_bytes()); cp.b.extend((v["time"].as_i64().unwrap() + dt).to_le_bytes()); cp.bytes(&raw);
+                    cp.bytes(bare(&ch.err).as_bytes()); cp.b.extend(ch.cu.to_le_bytes()); cp.b.extend(ch.fee.to_le_bytes()); cp.bytes(&ch.ret); cp.bytes(v["logs"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect::<Vec<_>>().join("\n").as_bytes());
+                    let g = v["inner"].as_array().unwrap(); cp.b.push(g.len() as u8); for g in g { let l = g["instructions"].as_array().unwrap(); cp.b.extend([g["index"].as_u64().unwrap() as u8, l.len() as u8]); for i in l { cp.b.extend([i["stackHeight"].as_u64().unwrap() as u8, i["programIdIndex"].as_u64().unwrap() as u8]); cp.bytes(&i["accounts"].as_array().unwrap().iter().map(|a| a.as_u64().unwrap() as u8).collect::<Vec<_>>()); cp.bytes(&unb58(i["data"].as_str().unwrap())) } }
+                    cp.b.push(shown as u8); for i in 0..shown { cp.b.push(fixed[i] as u8); if !fixed[i] { cp.b.extend(keys[i].to_bytes()); cp.b.extend(num("post", i).to_le_bytes()) } }
+                    for (i, k) in keys.iter().enumerate() { if fixed[i] { continue } if cp.given.get(k).unwrap_or(&None) != &r.post[i] { cp.dirty.insert(*k); } cp.given.insert(*k, r.post[i].clone()); }
+                }
                 if loose { continue }
                 for (i, k) in keys.iter().enumerate().take(shown) { if fixed[i] { continue } if same && !unknown { st.insert(*k, r.post[i].clone()); } else if writable(i) { st.remove(k); } }
             }
         }
     }
+    if cp.max > 0 { head.extend(cp.n.to_le_bytes()); head.extend(&cp.b); std::fs::write("devnet.bin", &head).unwrap(); println!("corpus: {} transactions, {} events, {} bytes", cp.txs, cp.n, head.len()) }
+    if timed > 0 { println!("{timed} simulations, {} ns each", spent / timed) }
     println!("== counts"); for (k, (n, w)) in &c { println!("{n:7}  {k}   {w}") }
     println!("== differences"); for (k, (n, w)) in &kinds { if brief && k.starts_with("taken state, chain") { continue } println!("{n:7}  {k}   e.g. {w}") }
     if fuzz > 0 { println!("== variants {vn}"); for (k, (n, _)) in &vc { println!("{n:7}  {k}") } println!("== differences in variants"); for (k, (n, w)) in &varied { println!("{n:7}  {k}   e.g. {w}") } }
