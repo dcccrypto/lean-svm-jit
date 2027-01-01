@@ -1,0 +1,1 @@
+EPOCH=1; MINS=4; CHUNK=5000; ARGS="--shrink"

@@ -1,0 +1,12 @@
+[package]
+name = "jd"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+lean-svm-jit = { path = "../repo/crates/lean-svm-jit", default-features = false }
+solana-sbpf = { version = "=0.27.0", default-features = false }
+[profile.release]
+debug = 1
+opt-level = 2
+debug-assertions = false
+[workspace]
