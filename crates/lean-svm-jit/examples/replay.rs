@@ -214,6 +214,7 @@ fn main() {
                     for d in d { let more = if d.starts_with("logs") { first_diff(&ch.logs, &o.logs) } else if d.starts_with("CU") { format!("{} / {}", ch.cu, o.cu) } else if d == "FEE" { format!("{} / {}", ch.fee, o.fee) } else { String::new() }; note(&mut kinds, format!("{how}chain / {n}: {d}"), &format!("{at} {more}")) }
                 }
                 for (n, o) in [("eager", &e), ("lazy", &z)] { let d = compare(&r, o, &fixed); if d.is_empty() { note(&mut c, format!("{n}: as litesvm"), "") } for d in d { let more = if d.starts_with("logs") { first_diff(&r.logs, &o.logs) } else { format!("cu {} / {}", r.cu, o.cu) }; note(&mut kinds, format!("litesvm / {n}: {d}"), &format!("{at} {more}")) } }
+                note(&mut c, format!("{how}litesvm runs it: {}", r.err.is_empty()), "");
                 let whole = same && ch.logs == r.logs; 
                 if loose && whole { note(&mut c, "history before the window, outcome as the chain's".into(), &at) }
                 note(&mut c, format!("chain result: {}", if ch.err.is_empty() { "ok".into() } else { ch.err.clone() }), &at);
