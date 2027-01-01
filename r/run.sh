@@ -2,10 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 PIN=8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697
+for t in python3 git lake; do
+  command -v $t > /dev/null || { echo "$t is not installed (lake comes with elan: https://lean-lang.org/install)"; exit 1; }
+done
 mkdir -p build
 
 echo "== 1"
-if python3 tool/fetch.py TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA build/token.so "${RPC_URL:-https://api.mainnet-beta.solana.com}"; then
+if [ "${OFFLINE:-}" = 1 ]; then
+  echo "copy used (offline)"
+  cp data/token.so build/token.so
+elif python3 tool/fetch.py TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA build/token.so "${RPC_URL:-https://api.mainnet-beta.solana.com}"; then
   echo "read"
 else
   echo "copy used"
@@ -13,8 +19,9 @@ else
 fi
 GOT=$(python3 -c "import hashlib,sys;print(hashlib.sha256(open('build/token.so','rb').read()).hexdigest())")
 if [ "$GOT" != "$PIN" ]; then
-  echo "sha256 $GOT is not the one this was written for ($PIN): the program on chain has changed."
-  echo "The block starts below (4291, 254) belong to the old file; stopping."
+  echo "sha256 $GOT is not $PIN, the file this was written for."
+  echo "Either the node answered wrongly or the program on chain has changed. Stopping: the proofs are about that file."
+  echo "Another node: RPC_URL=... ./run.sh    The stored copy: OFFLINE=1 ./run.sh"
   exit 1
 fi
 
@@ -37,5 +44,9 @@ python3 tool/make_cases.py build/token.so lean/cases2.txt 300 checked
 if [ "${1:-}" != "--no-model" ]; then
   echo "== 6"
   (cd model && { lake build Diff > ../build/model.log 2>&1 || { grep -A30 "error" ../build/model.log | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 ../build/model.log && lake env lean DiffTest.lean && lake env lean DiffTest2.lean)
+fi
+if [ "${1:-}" != "--no-model" ]; then
+  echo "== 7"
+  (cd lean && bash ../tool/mutants.sh)
 fi
 echo "== done"

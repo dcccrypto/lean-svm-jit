@@ -30,4 +30,8 @@ def main ():
     open (out ,"wb").write (data )
     print (f"{out }: {len (data )} bytes, sha256 {hashlib .sha256 (data ).hexdigest ()}")
 
-main ()
+try :
+    main ()
+except Exception as e :
+    print (f"no usable answer from the node: {type (e ).__name__ }: {str (e )[:120 ]}")
+    sys .exit (1 )
