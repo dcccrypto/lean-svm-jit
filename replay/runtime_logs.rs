@@ -3,6 +3,7 @@
 #![cfg(feature = "litesvm-compat")]
 
 use lean_svm_jit::crypto::murmur3_32;
+use lean_svm_jit::syscalls::RentData;
 use lean_svm_jit::{JitMode, LiteSVM};
 use litesvm::LiteSVM as Reference;
 use solana_account::Account;
@@ -189,6 +190,9 @@ fn same(name: &str, lamports: u64, instructions: impl Fn(Address, Address) -> Ve
     };
     for mode in [JitMode::Eager, JitMode::OnTheFly] {
         let mut svm = LiteSVM::new().with_jit_mode(mode);
+        // whatever rent this version of litesvm has
+        let lamports_per_byte_year = reference.minimum_balance_for_rent_exemption(0) / 128;
+        svm.engine.set_rent(RentData { lamports_per_byte_year, ..RentData::default() });
         for (id, elf) in &programs {
             svm.add_program(*id, elf).unwrap();
         }

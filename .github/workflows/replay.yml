@@ -74,9 +74,13 @@ jobs:
   cost:
     needs: build
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
       - run: |
-          cd replay; gzip -dk stream.jsonl.gz; chmod +x ../bin-*/run
-          for i in 1 2 3; do for s in main logs; do echo "$s $(BRIEF=1 TIME=200 timeout 200 ../bin-$s/run stream.jsonl | grep simulations)"; done; done
+          cd replay; gzip -dk stream.jsonl.gz; chmod +x ../bin-*/run; grep -m1 "model name" /proc/cpuinfo
+          for i in 1 2; do for s in main logs; do BRIEF=1 TIME=120 timeout 400 ../bin-$s/run stream.jsonl | grep simulations | sed "s/^/$s /"; done; done

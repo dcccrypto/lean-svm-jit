@@ -115,7 +115,7 @@ fn main() {
     let fuzz: usize = std::env::var("VARY").ok().map_or(0, |v| v.parse().unwrap()); let seed: u64 = std::env::var("SEED").ok().map_or(1, |v| v.parse().unwrap());
     let env = |k: &str, d: u64| std::env::var(k).ok().map_or(d, |v| v.parse().unwrap()); let (share, secs, began) = (env("SHARE", 1), env("SECS", 1 << 40), std::time::Instant::now()); let mut pick = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
     let mut cp = Corpus { max: env("CORPUS", 0) as usize, ..Default::default() }; let mut head = vec![];
-    let (mut spent, mut timed) = (0u64, 0u64);
+    let (mut spent, mut first, mut timed, mut tcu) = ([0u64; 3], [0u64; 3], 0u64, 0u64); let mut ratio: [Vec<u64>; 3] = Default::default();
     let mut carried: HashMap<Address, Option<Acc>> = HashMap::new();
     let mut free: Option<World> = None; let mut vn = 0u64; let brief = std::env::var("BRIEF").is_ok(); let (mut varied, mut vc): (BTreeMap<String, (u64, String)>, BTreeMap<String, (u64, String)>) = Default::default();
     let (mut kinds, mut c): (BTreeMap<String, (u64, String)>, BTreeMap<String, (u64, String)>) = Default::default();
@@ -199,8 +199,11 @@ fn main() {
                         for (n, o) in [("eager", &e), ("lazy", &z)] { for d in compare(&r, o, &fixed) { let more = if d.starts_with("logs") { first_diff(&r.logs, &o.logs) } else { format!("cu {} / {} err {} / {}", r.cu, o.cu, r.err, o.err) }; note(&mut varied, format!("{n}: {d}{}", if d.starts_with("logs") { shape(&more) } else { String::new() }), &format!("{what} {id} {at} {more}")) } } }
                 }
                 if let (1.., Some(f), false) = (env("TIME", 0), free.as_mut(), unknown) { // mean time of one simulation, signatures not checked
-                    w.clock(&f.lazy.get_sysvar()); f.run(&keys, &pre, &tx); for (k, p) in keys.iter().zip(&pre) { if let Some(p) = p { f.lazy.set_account(*k, p.as_ref().map_or(Account::default(), |a| a.full())).unwrap() } }
-                    let t = std::time::Instant::now(); for _ in 0..env("TIME", 0) { std::hint::black_box(f.lazy.simulate_transaction(tx.clone()).is_ok()); } spent += t.elapsed().as_nanos() as u64; timed += env("TIME", 0) }
+                    let now: solana_clock::Clock = solana_clock::Clock { slot: v["slot"].as_u64().unwrap(), epoch_start_timestamp: epoch[0] as i64, epoch: epoch[1], leader_schedule_epoch: epoch[2], unix_timestamp: v["time"].as_i64().unwrap() + dt }; f.clock(&now);
+                    macro_rules! time { ($at:expr, $svm:expr) => {{ for (k, p) in keys.iter().zip(&pre) { if let Some(p) = p { if of($svm.get_account(k)) != *p { $svm.set_account(*k, p.as_ref().map_or(Account::default(), |a| a.full())).unwrap() } } }
+                        let t = std::time::Instant::now(); let m = $svm.simulate_transaction(tx.clone()).map(|m| m.meta.compute_units_consumed).unwrap_or(0); first[$at] += t.elapsed().as_nanos() as u64; if r.err.is_empty() { assert_eq!(m, r.cu) }
+                        let mut best = u64::MAX; for _ in 0..4 { let t = std::time::Instant::now(); for _ in 0..env("TIME", 0) / 4 { std::hint::black_box($svm.simulate_transaction(tx.clone()).is_ok()); } best = best.min(t.elapsed().as_nanos() as u64 / (env("TIME", 0) / 4)) } spent[$at] += best; ratio[$at].push(best) }} }
+                    time!(0, f.chain); time!(1, f.eager); time!(2, f.lazy); timed += 1; tcu += r.cu }
                 // the chain itself: result, units, fee, logs, return data, lamports and token amounts after
                 let ch = Out { err: err_of(&v["err"]), cu: v["cu"].as_u64().unwrap(), fee: v["fee"].as_u64().unwrap(), logs: v["logs"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).filter(|l| said(l)).collect(), ret: v["ret"]["data"][0].as_str().map_or(vec![], |s| B64.decode(s).unwrap()), post: vec![] };
                 let mut same = true; let how = if unknown { "taken state, " } else { "" };
@@ -233,7 +236,8 @@ fn main() {
         }
     }
     if cp.max > 0 { head.extend(cp.n.to_le_bytes()); head.extend(&cp.b); std::fs::write("devnet.bin", &head).unwrap(); println!("corpus: {} transactions, {} events, {} bytes", cp.txs, cp.n, head.len()) }
-    if timed > 0 { println!("{timed} simulations, {} ns each", spent / timed) }
+    if timed > 0 { for (n, name) in ["litesvm", "eager", "lazy"].iter().enumerate() { let mut q = ratio[n].clone(); q.sort(); let mut x: Vec<f64> = ratio[0].iter().zip(&ratio[n]).map(|(a, b)| *a as f64 / *b as f64).collect(); x.sort_by(f64::total_cmp);
+            println!("simulations {name}: {timed} transactions, {} units each, mean {} ns, median {} ns, p99 {} ns, {:.2} x litesvm (median of each {:.2}, worst {:.2}), first run {} ns", tcu / timed, spent[n] / timed, q[q.len() / 2], q[q.len() * 99 / 100], spent[0] as f64 / spent[n] as f64, x[x.len() / 2], x[0], first[n] / timed) } }
     println!("== counts"); for (k, (n, w)) in &c { println!("{n:7}  {k}   {w}") }
     println!("== differences"); for (k, (n, w)) in &kinds { if brief && k.starts_with("taken state, chain") { continue } println!("{n:7}  {k}   e.g. {w}") }
     if fuzz > 0 { println!("== variants {vn}"); for (k, (n, _)) in &vc { println!("{n:7}  {k}") } println!("== differences in variants"); for (k, (n, w)) in &varied { println!("{n:7}  {k}   e.g. {w}") } }

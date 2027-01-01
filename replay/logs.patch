@@ -528,9 +528,9 @@
      if x.logs != y.logs { o.push(format!("logs{}", if x.err.is_empty() { "" } else { " of a failed one" })) }
      o
  }
-@@ -202,14 +203,14 @@
-                     w.clock(&f.lazy.get_sysvar()); f.run(&keys, &pre, &tx); for (k, p) in keys.iter().zip(&pre) { if let Some(p) = p { f.lazy.set_account(*k, p.as_ref().map_or(Account::default(), |a| a.full())).unwrap() } }
-                     let t = std::time::Instant::now(); for _ in 0..env("TIME", 0) { std::hint::black_box(f.lazy.simulate_transaction(tx.clone()).is_ok()); } spent += t.elapsed().as_nanos() as u64; timed += env("TIME", 0) }
+@@ -205,14 +206,14 @@
+                         let mut best = u64::MAX; for _ in 0..4 { let t = std::time::Instant::now(); for _ in 0..env("TIME", 0) / 4 { std::hint::black_box($svm.simulate_transaction(tx.clone()).is_ok()); } best = best.min(t.elapsed().as_nanos() as u64 / (env("TIME", 0) / 4)) } spent[$at] += best; ratio[$at].push(best) }} }
+                     time!(0, f.chain); time!(1, f.eager); time!(2, f.lazy); timed += 1; tcu += r.cu }
                  // the chain itself: result, units, fee, logs, return data, lamports and token amounts after
 -                let ch = Out { err: err_of(&v["err"]), cu: v["cu"].as_u64().unwrap(), fee: v["fee"].as_u64().unwrap(), logs: v["logs"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).filter(|l| said(l)).collect(), ret: v["ret"]["data"][0].as_str().map_or(vec![], |s| B64.decode(s).unwrap()), post: vec![] };
 +                let ch = Out { err: err_of(&v["err"]), cu: v["cu"].as_u64().unwrap(), fee: v["fee"].as_u64().unwrap(), logs: v["logs"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).filter(|l| said(l)).collect(), ret: v["ret"]["data"][0].as_str().map_or(vec![], |s| B64.decode(s).unwrap()), post: vec![], inner: { let mut o: Vec<Vec<_>> = vec![]; for g in v["inner"].as_array().unwrap() { let n = g["index"].as_u64().unwrap() as usize; while o.len() <= n { o.push(vec![]) } for i in g["instructions"].as_array().unwrap() { o[n].push((i["stackHeight"].as_u64().unwrap() as u8, i["programIdIndex"].as_u64().unwrap() as u8, i["accounts"].as_array().unwrap().iter().map(|a| a.as_u64().unwrap() as u8).collect(), unb58(i["data"].as_str().unwrap()))) } } o } };
