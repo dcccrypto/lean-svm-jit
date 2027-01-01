@@ -18,3 +18,10 @@ if sys.argv[2] == 'ctl':
     assert s.count('if m.total_active() == 0 {') == 3
     s = s.replace('if m.total_active() == 0 {', 'if true {')
 open(p, 'w').write(s)
+p = sys.argv[1] + '/crates/lean-svm-jit/src/x64.rs'
+s = open(p).read()
+i = s.index('mod dual_code_pool')
+a = 'let cap = min_bytes.max(SLAB_CAP);'
+j = s.index(a, i)
+s = s[:j] + 'let cap = (min_bytes + 4095) & !4095;' + s[j + len(a):]
+open(p, 'w').write(s)
