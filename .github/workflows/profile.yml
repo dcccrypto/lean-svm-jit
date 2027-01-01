@@ -1,0 +1,28 @@
+name: Profile
+on:
+  push:
+    branches: [offer-profile]
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        src: [main, with]
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          set +e; grep -m1 "model name" /proc/cpuinfo; sudo sysctl -qw kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          which perf || { sudo apt-get update -qq; sudo apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) >/dev/null; }
+          cd crates/lean-svm-jit; [ ${{ matrix.src }} = main ] && { git fetch -q https://github.com/aeyakovenko/lean-svm-jit main; git checkout -q 1233721f -- src; }; git diff --stat HEAD | tail -1
+          sed -i 's/time!(reference, sent.tx), time!(eager, sent.tx), time!(lazy, sent.tx)/(1, sent.units), time!(eager, sent.tx), (1, sent.units)/; s/(0\.\.3).map/(0..30).map/' tests/devnet_replay.rs
+          export CARGO_PROFILE_RELEASE_DEBUG=1 RUSTFLAGS="-C force-frame-pointers=yes"
+          cargo test --release --test devnet_replay --no-run 2>&1 | tee /tmp/b | tail -1; bin=$(sed -n 's/.*(\(.*\))$/\1/p' /tmp/b | tail -1)
+          perf record -e cpu-clock -F 2999 --call-graph fp -o /tmp/q.data $bin --nocapture speed 2>&1 | grep -E " ns,|samples"
+          echo "## FLAT"; perf report -i /tmp/q.data --stdio --no-children -g none --sort dso,symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -30 | cut -c1-170
+          echo "## CHILDREN"; timeout 300 perf report -i /tmp/q.data --stdio --children -g none --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | grep -v 0x0000 | head -45 | cut -c1-170
+          echo "## MEMSET"; timeout 300 perf report -i /tmp/q.data --stdio --no-children -g caller,0.5,callee --max-stack 4 --dsos libc.so.6 --percent-limit 0.7 --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60 | cut -c1-150
