@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        src: [main, faster, both]
+        src: [logs]
     steps:
       - uses: actions/checkout@v4
       - if: matrix.src != 'main'
@@ -32,8 +32,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, faster, both]
-        part: [0, 1, 2, 3]
+        src: [logs]
+        part: [0]
     env:
       SRC: ${{ matrix.src }}
       PART: ${{ matrix.part }}
@@ -52,16 +52,3 @@ jobs:
         with:
           name: res-${{ matrix.src }}-${{ matrix.part }}
           path: replay/res.cms
-  cost:
-    needs: build
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-      - run: |
-          cd replay; gzip -dk stream.jsonl.gz; chmod +x ../bin-*/run; grep -m1 "model name" /proc/cpuinfo
-          for i in 1 2; do for s in main faster both; do BRIEF=1 TIME=120 timeout 400 ../bin-$s/run stream.jsonl | grep simulations | sed "s/^/$s /"; done; done
