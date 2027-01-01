@@ -68,7 +68,7 @@ jobs:
       - if: matrix.src != 'main'
         run: git apply replay/${{ matrix.src }}.patch
       - if: matrix.suite == 'devnet'
-        run: cd crates/lean-svm-jit && cargo test --release --test devnet_replay -- --nocapture
+        run: cd crates/lean-svm-jit && cargo test --release --test devnet_replay -- --nocapture && if [ ${{ matrix.src }} = logs ]; then cp ../../replay/runtime_logs.rs tests/ && cargo test --release --test runtime_logs; fi
       - if: matrix.suite == 'rest'
         run: cd crates/lean-svm-jit && rm tests/devnet_replay.rs && cargo test --release --no-fail-fast 2>&1 | tee /tmp/o | grep -E "^test result|FAILED|failed|panicked|^error" ; grep -c "^test .* ok$" /tmp/o; ! grep -q "FAILED\|^error" /tmp/o
   cost:

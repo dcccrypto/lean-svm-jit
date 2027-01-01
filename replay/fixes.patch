@@ -1,104 +1,320 @@
-diff --git a/LeanSvmJit/DosAndTlbProofs.lean b/LeanSvmJit/DosAndTlbProofs.lean
-index 5616090..034be77 100644
---- a/LeanSvmJit/DosAndTlbProofs.lean
-+++ b/LeanSvmJit/DosAndTlbProofs.lean
-@@ -523,7 +523,7 @@ private theorem emitPushCallFrame_size (ver : Version) (s : EmitState) (retPc :
-     (emitPushCallFrame ver s retPc).items.size ≤ s.items.size + 24 := by
-   unfold emitPushCallFrame
-   dsimp only
--  by_cases hBump : (if ver.manualStackFrameBump then (0 : Int32) else if ver.stackFrameGaps then 8192 else 4096) != 0 <;>
-+  by_cases hBump : (if ver.manualStackFrameBump then (0 : Int32) else 4096) != 0 <;>
-     simp [hBump, emitAll_size_eq, emit_size_eq, emitJcc_size_eq]
+diff --git a/crates/lean-svm-jit/src/crypto_ext.rs b/crates/lean-svm-jit/src/crypto_ext.rs
+index ad0e2f1..46232b3 100644
+--- a/crates/lean-svm-jit/src/crypto_ext.rs
++++ b/crates/lean-svm-jit/src/crypto_ext.rs
+@@ -829,9 +829,6 @@ impl G1Jac {
+     const INF: Self = Self { x: BnFp::ONE, y: BnFp::ONE, z: BnFp::ZERO };
  
- private theorem emitLoadGuestRegs_size (s : EmitState) :
-diff --git a/LeanSvmJit/Jit.lean b/LeanSvmJit/Jit.lean
-index 7a6e5fd..97fa056 100644
---- a/LeanSvmJit/Jit.lean
-+++ b/LeanSvmJit/Jit.lean
-@@ -325,7 +325,6 @@ def emitTransferToPc (mode : JitMode) (s : EmitState) (tgtPc : Nat) : EmitState
- def emitPushCallFrame (ver : Version) (s : EmitState) (retPc : Nat) : EmitState :=
-   let bump : Int32 :=
-     if ver.manualStackFrameBump then 0
--    else if ver.stackFrameGaps then 8192
-     else 4096
-   -- Check call_depth + 1 >= MAX_CALL_DEPTH (i.e., call_depth >= 63)
-   let s := s.emitAll
-diff --git a/LeanSvmJit/Sbpf.lean b/LeanSvmJit/Sbpf.lean
-index 3c439f9..d8d5604 100644
---- a/LeanSvmJit/Sbpf.lean
-+++ b/LeanSvmJit/Sbpf.lean
-@@ -31,10 +31,6 @@ def Version.manualStackFrameBump : Version → Bool
-   | .v1 | .v2 => true
-   | _         => false
+     fn from_affine(x: BnFp, y: BnFp) -> Option<Self> {
+-        if x.is_zero() && y.is_zero() {
+-            return Some(Self::INF);
+-        }
+         let b = BnFp::from_u64(3);
+         if y.sq() != x.sq().mul(x).add(b) {
+             return None;
+@@ -922,20 +919,15 @@ struct G2Jac {
+ impl G2Jac {
+     const INF: Self = Self { x: BnFp2::ONE, y: BnFp2::ONE, z: BnFp2::ZERO };
  
--def Version.stackFrameGaps : Version → Bool
--  | .v0 => true
--  | _   => false
+-    fn from_affine_checked(x: BnFp2, y: BnFp2) -> Option<Self> {
+-        if x.is_zero() && y.is_zero() {
+-            return Some(Self::INF);
+-        }
+-        let b = g2_twist_b();
+-        if y.sq() != x.sq().mul(x).add(b) {
+-            return None;
+-        }
+-        let p = Self { x, y, z: BnFp2::ONE };
+-        // Subgroup check: `[r]P == O` (exact EIP-197 requirement!)
+-        if !p.mul_scalar(BN254_R).z.is_zero() {
++    fn from_affine(x: BnFp2, y: BnFp2) -> Option<Self> {
++        if y.sq() != x.sq().mul(x).add(g2_twist_b()) {
+             return None;
+         }
+-        Some(p)
++        Some(Self { x, y, z: BnFp2::ONE })
++    }
++
++    fn in_subgroup(self) -> bool {
++        self.mul_scalar(BN254_R).z.is_zero()
+     }
+ 
+     fn to_affine(self) -> (BnFp2, BnFp2) {
+@@ -1015,13 +1007,49 @@ fn write_fp(f: BnFp, out: &mut [u8], be: bool) {
+     out.copy_from_slice(&if be { u.to_be_bytes() } else { u.to_le_bytes() });
+ }
+ 
++const FLAG_Y_NEG: u8 = 0x80;
++const FLAG_INF: u8 = 0x40;
++
++/// The flags in the top bits of an encoding, as arkworks has them.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum PointFlag {
++    None,
++    /// The larger one of the two y. Ignored where the encoding has a y.
++    YNeg,
++    /// The coordinates are ignored, but have to be numbers below the modulus.
++    Infinity,
++}
++
++/// Takes the flags off the top byte of an encoding. Both together are refused.
++fn take_flag(top: &mut u8) -> Option<PointFlag> {
++    let flag = match *top & (FLAG_Y_NEG | FLAG_INF) {
++        0 => PointFlag::None,
++        FLAG_Y_NEG => PointFlag::YNeg,
++        FLAG_INF => PointFlag::Infinity,
++        _ => return None,
++    };
++    *top &= !(FLAG_Y_NEG | FLAG_INF);
++    Some(flag)
++}
++
++/// The coordinates of an uncompressed point, which can be off the curve. `Some(None)` is infinity.
++#[allow(clippy::option_option)]
++fn read_g1_coordinates(bytes: &[u8], be: bool) -> Option<Option<(BnFp, BnFp)>> {
++    let mut raw: [u8; 64] = bytes.try_into().ok()?;
++    if raw == [0u8; 64] {
++        return Some(None);
++    }
++    let flag = take_flag(&mut raw[if be { 32 } else { 63 }])?;
++    let x = read_fp(&raw[0..32], be)?;
++    let y = read_fp(&raw[32..64], be)?;
++    Some((flag != PointFlag::Infinity).then_some((x, y)))
++}
++
+ fn read_g1(bytes: &[u8], be: bool) -> Option<G1Jac> {
+-    if bytes.len() != 64 {
+-        return None;
++    match read_g1_coordinates(bytes, be)? {
++        Some((x, y)) => G1Jac::from_affine(x, y),
++        None => Some(G1Jac::INF),
+     }
+-    let x = read_fp(&bytes[0..32], be)?;
+-    let y = read_fp(&bytes[32..64], be)?;
+-    G1Jac::from_affine(x, y)
+ }
+ 
+ fn write_g1(p: G1Jac, be: bool) -> [u8; 64] {
+@@ -1032,26 +1060,36 @@ fn write_g1(p: G1Jac, be: bool) -> [u8; 64] {
+     out
+ }
+ 
+-fn read_g2(bytes: &[u8], be: bool) -> Option<G2Jac> {
+-    if bytes.len() != 128 {
+-        return None;
++fn read_fp2(bytes: &[u8], be: bool) -> Option<BnFp2> {
++    // EIP-197 BE encoding: c1 (im) || c0 (re). LE encoding (SIMD-0284): c0 (re) || c1 (im)
++    let (first, second) = (read_fp(&bytes[0..32], be)?, read_fp(&bytes[32..64], be)?);
++    Some(if be { BnFp2 { c0: second, c1: first } } else { BnFp2 { c0: first, c1: second } })
++}
++
++/// The coordinates of an uncompressed point, which can be off the curve. `Some(None)` is infinity.
++#[allow(clippy::option_option)]
++fn read_g2_coordinates(bytes: &[u8], be: bool) -> Option<Option<(BnFp2, BnFp2)>> {
++    let mut raw: [u8; 128] = bytes.try_into().ok()?;
++    if raw == [0u8; 128] {
++        return Some(None);
++    }
++    let flag = take_flag(&mut raw[if be { 64 } else { 127 }])?;
++    let x = read_fp2(&raw[0..64], be)?;
++    let y = read_fp2(&raw[64..128], be)?;
++    Some((flag != PointFlag::Infinity).then_some((x, y)))
++}
++
++/// A point of the curve, which can be outside the subgroup.
++fn read_g2_on_curve(bytes: &[u8], be: bool) -> Option<G2Jac> {
++    match read_g2_coordinates(bytes, be)? {
++        Some((x, y)) => G2Jac::from_affine(x, y),
++        None => Some(G2Jac::INF),
+     }
+-    // EIP-197 BE encoding: x_c1 (im) || x_c0 (re) || y_c1 (im) || y_c0 (re)
+-    // LE encoding (SIMD-0284): x_c0 (re) || x_c1 (im) || y_c0 (re) || y_c1 (im)
+-    let (x, y) = if be {
+-        let x1 = read_fp(&bytes[0..32], true)?;
+-        let x0 = read_fp(&bytes[32..64], true)?;
+-        let y1 = read_fp(&bytes[64..96], true)?;
+-        let y0 = read_fp(&bytes[96..128], true)?;
+-        (BnFp2 { c0: x0, c1: x1 }, BnFp2 { c0: y0, c1: y1 })
+-    } else {
+-        let x0 = read_fp(&bytes[0..32], false)?;
+-        let x1 = read_fp(&bytes[32..64], false)?;
+-        let y0 = read_fp(&bytes[64..96], false)?;
+-        let y1 = read_fp(&bytes[96..128], false)?;
+-        (BnFp2 { c0: x0, c1: x1 }, BnFp2 { c0: y0, c1: y1 })
+-    };
+-    G2Jac::from_affine_checked(x, y)
++}
++
++/// A point of the subgroup.
++fn read_g2(bytes: &[u8], be: bool) -> Option<G2Jac> {
++    read_g2_on_curve(bytes, be).filter(|p| p.in_subgroup())
+ }
+ 
+ fn write_g2(p: G2Jac, be: bool) -> [u8; 128] {
+@@ -1102,8 +1140,8 @@ pub fn alt_bn128_g1_mul(input: &[u8], be: bool) -> Option<[u8; 64]> {
+ 
+ pub fn alt_bn128_g2_add(input: &[u8], be: bool) -> Option<[u8; 128]> {
+     let padded = validate_bn254_input::<256>(input, be, false)?;
+-    let p = read_g2(&padded[0..128], be)?;
+-    let q = read_g2(&padded[128..256], be)?;
++    let p = read_g2_on_curve(&padded[0..128], be)?;
++    let q = read_g2_on_curve(&padded[128..256], be)?;
+     Some(write_g2(p.add(q), be))
+ }
+ 
+@@ -1115,111 +1153,83 @@ pub fn alt_bn128_g2_mul(input: &[u8], be: bool) -> Option<[u8; 128]> {
+     Some(write_g2(p.mul_scalar(s), be))
+ }
+ 
+-const FLAG_Y_NEG: u8 = 0x80;
+-const FLAG_INF: u8 = 0x40;
 -
- def Version.enablePqr : Version → Bool
-   | .v2 => true
-   | _   => false
-diff --git a/LeanSvmJit/SbpfSem.lean b/LeanSvmJit/SbpfSem.lean
-index a069780..6680eaf 100644
---- a/LeanSvmJit/SbpfSem.lean
-+++ b/LeanSvmJit/SbpfSem.lean
-@@ -430,7 +430,6 @@ def stepInsn (prog : VerifiedProgram) (sys : SyscallHandler) (st : VmState) : St
-           }
-           let bump : UInt64 :=
-             if prog.version.manualStackFrameBump then 0
--            else if prog.version.stackFrameGaps then 8192
-             else 4096
-           let st' := { st.setReg 10 (st.getReg 10 + bump) with
-                        frames := st.frames.push frame, pc := tgt }
-@@ -462,7 +461,6 @@ def stepInsn (prog : VerifiedProgram) (sys : SyscallHandler) (st : VmState) : St
-               }
-               let bump : UInt64 :=
-                 if prog.version.manualStackFrameBump then 0
--                else if prog.version.stackFrameGaps then 8192
-                 else 4096
-               let st' := { st.setReg 10 (st.getReg 10 + bump) with
-                            frames := st.frames.push frame, pc := tgt }
-diff --git a/LeanSvmJit/SelfCompile.lean b/LeanSvmJit/SelfCompile.lean
-index a6fe4d3..de5171e 100644
---- a/LeanSvmJit/SelfCompile.lean
-+++ b/LeanSvmJit/SelfCompile.lean
-@@ -1305,15 +1305,8 @@ private def emitCompileBlock : PicM Unit := do
-   call "cb_emit_mov_imm64"
-   ins (.testRR64 .rax .rax); jcc .ne "cb_oom"
-   emitConstInsns [.store64 .rdi .rax 40]
--  -- Bump r10 ([r12 + 80]) by 4096 (V1..V3) or 8192 (V0)
--  ins (.load64 .rax .rbp 0x08)
--  ins (.testRR64 .rax .rax)
--  jcc .e "cb_call_v0_bump"
-+  -- Bump r10 ([r12 + 80]) by a frame
-   emitConstInsns [.load64 .rax .r12 80, .addImm64 .rax 4096, .store64 .r12 .rax 80]
--  jmp "cb_call_set_target"
--  lbl "cb_call_v0_bump"
--  emitConstInsns [.load64 .rax .r12 80, .addImm64 .rax 8192, .store64 .r12 .rax 80]
--  lbl "cb_call_set_target"
-   -- target_pc = cur_pc + 1 + imm_sext
-   ins (.load64 .rdi .rbp 0x10)
-   ins (.addImm64 .rdi 1)
-diff --git a/LeanSvmJit/SvmStepEquiv.lean b/LeanSvmJit/SvmStepEquiv.lean
-index d219d9e..cc9670c 100644
---- a/LeanSvmJit/SvmStepEquiv.lean
-+++ b/LeanSvmJit/SvmStepEquiv.lean
-@@ -293,7 +293,6 @@ def step (prog : VerifiedProgram) (sys : SyscallHandler) (s : VmState) : StepRes
-             }
-             let bump : UInt64 :=
-               if prog.version.manualStackFrameBump then 0
--              else if prog.version.stackFrameGaps then 8192
-               else 4096
-             .next { s1.setReg 10 (s1.getReg 10 + bump) with frames := f :: s1.frames, pc := tgt }
-         | .callSyscall hash =>
-@@ -317,7 +316,6 @@ def step (prog : VerifiedProgram) (sys : SyscallHandler) (s : VmState) : StepRes
-                 }
-                 let bump : UInt64 :=
-                   if prog.version.manualStackFrameBump then 0
--                  else if prog.version.stackFrameGaps then 8192
-                   else 4096
-                 .next { s1.setReg 10 (s1.getReg 10 + bump) with frames := f :: s1.frames, pc := tgt }
-         | .exit =>
++/// Does not check that the point is on the curve, like Agave.
+ pub fn alt_bn128_g1_compress(input: &[u8], be: bool) -> Option<[u8; 32]> {
+-    if input.len() != 64 {
+-        return None;
+-    }
+-    if input.iter().all(|&b| b == 0) {
+-        return Some([0u8; 32]);
+-    }
+-    let p = read_g1(input, be)?;
++    let point = read_g1_coordinates(input, be)?;
+     let mut out = [0u8; 32];
+-    if p.z.is_zero() {
++    if input.iter().all(|&b| b == 0) {
+         return Some(out);
+     }
+-    let (x, y) = p.to_affine();
+-    write_fp(x, &mut out, be);
+-    if y.is_lex_largest() {
+-        if be { out[0] |= FLAG_Y_NEG; } else { out[31] |= FLAG_Y_NEG; }
++    let top = if be { 0 } else { 31 };
++    match point {
++        Some((x, y)) => {
++            write_fp(x, &mut out, be);
++            if y.is_lex_largest() {
++                out[top] |= FLAG_Y_NEG;
++            }
++        }
++        None => out[top] = FLAG_INF,
+     }
+     Some(out)
+ }
+ 
+ pub fn alt_bn128_g1_decompress(input: &[u8], be: bool) -> Option<[u8; 64]> {
+-    if input.len() != 32 {
+-        return None;
+-    }
+-    if input.iter().all(|&b| b == 0) {
++    let mut raw: [u8; 32] = input.try_into().ok()?;
++    if raw == [0u8; 32] {
+         return Some([0u8; 64]);
+     }
+-    let mut raw = [0u8; 32];
+-    raw.copy_from_slice(input);
+-    let flag_byte = if be { raw[0] } else { raw[31] };
+-    let y_neg = (flag_byte & FLAG_Y_NEG) != 0;
+-    let is_inf = (flag_byte & FLAG_INF) != 0;
+-    if be { raw[0] &= 0x3F; } else { raw[31] &= 0x3F; }
+-    if is_inf {
+-        return if raw == [0u8; 32] && !y_neg { Some([0u8; 64]) } else { None };
+-    }
++    let flag = take_flag(&mut raw[if be { 0 } else { 31 }])?;
+     let x = read_fp(&raw, be)?;
++    if flag == PointFlag::Infinity {
++        return Some([0u8; 64]);
++    }
+     let y2 = x.sq().mul(x).add(BnFp::from_u64(3));
+     let mut y = y2.sqrt()?;
+-    if y.is_lex_largest() != y_neg {
++    if y.is_lex_largest() != (flag == PointFlag::YNeg) {
+         y = y.neg();
+     }
+     Some(write_g1(G1Jac { x, y, z: BnFp::ONE }, be))
+ }
+ 
++/// Does not check that the point is on the curve, like Agave.
+ pub fn alt_bn128_g2_compress(input: &[u8], be: bool) -> Option<[u8; 64]> {
+-    if input.len() != 128 {
+-        return None;
+-    }
+-    if input.iter().all(|&b| b == 0) {
+-        return Some([0u8; 64]);
+-    }
+-    let p = read_g2(input, be)?;
++    let point = read_g2_coordinates(input, be)?;
+     let mut out = [0u8; 64];
+-    if p.z.is_zero() {
++    if input.iter().all(|&b| b == 0) {
+         return Some(out);
+     }
+-    let (x, y) = p.to_affine();
+-    if be {
+-        write_fp(x.c1, &mut out[0..32], true);
+-        write_fp(x.c0, &mut out[32..64], true);
+-        if y.is_lex_largest() {
+-            out[0] |= FLAG_Y_NEG;
+-        }
+-    } else {
+-        write_fp(x.c0, &mut out[0..32], false);
+-        write_fp(x.c1, &mut out[32..64], false);
+-        if y.is_lex_largest() {
+-            out[63] |= FLAG_Y_NEG;
++    let top = if be { 0 } else { 63 };
++    match point {
++        Some((x, y)) => {
++            let (first, second) = if be { (x.c1, x.c0) } else { (x.c0, x.c1) };
++            write_fp(first, &mut out[0..32], be);
++            write_fp(second, &mut out[32..64], be);
++            if y.is_lex_largest() {
++                out[top] |= FLAG_Y_NEG;
++            }
+         }
++        None => out[top] = FLAG_INF,
+     }
+     Some(out)
+ }
+ 
++/// The point is on the curve, but can be outside the subgroup, like on Agave.
+ pub fn alt_bn128_g2_decompress(input: &[u8], be: bool) -> Option<[u8; 128]> {
+-    if input.len() != 64 {
+-        return None;
++    let mut raw: [u8; 64] = input.try_into().ok()?;
++    if raw == [0u8; 64] {
++        return Some([0u8; 128]);
+     }
+-    if input.iter().all(|&b| b == 0) {
++    let flag = take_flag(&mut raw[if be { 0 } else { 63 }])?;
++    let x = read_fp2(&raw, be)?;
++    if flag == PointFlag::Infinity {
+         return Some([0u8; 128]);
+     }
+-    let mut raw = [0u8; 64];
+-    raw.copy_from_slice(input);
+-    let flag_byte = if be { raw[0] } else { raw[63] };
+-    let y_neg = (flag_byte & FLAG_Y_NEG) != 0;
+-    let is_inf = (flag_byte & FLAG_INF) != 0;
+-    if be { raw[0] &= 0x3F; } else { raw[63] &= 0x3F; }
+-    if is_inf {
+-        return if raw == [0u8; 64] && !y_neg { Some([0u8; 128]) } else { None };
+-    }
+-    let x = if be {
+-        BnFp2 { c0: read_fp(&raw[32..64], true)?, c1: read_fp(&raw[0..32], true)? }
+-    } else {
+-        BnFp2 { c0: read_fp(&raw[0..32], false)?, c1: read_fp(&raw[32..64], false)? }
+-    };
+     let y2 = x.sq().mul(x).add(g2_twist_b());
+     let mut y = y2.sqrt()?;
+-    if y.is_lex_largest() != y_neg {
++    if y.is_lex_largest() != (flag == PointFlag::YNeg) {
+         y = y.neg();
+     }
+-    let g2 = G2Jac::from_affine_checked(x, y)?;
+-    Some(write_g2(g2, be))
++    Some(write_g2(G2Jac { x, y, z: BnFp2::ONE }, be))
+ }
+ 
+ // --- BN254 Fp6 / Fp12 tower & optimal Ate pairing ---
 diff --git a/crates/lean-svm-jit/src/jit.rs b/crates/lean-svm-jit/src/jit.rs
 index 0476ee9..f7a3628 100644
 --- a/crates/lean-svm-jit/src/jit.rs
@@ -197,10 +413,86 @@ index b7de6df..3133388 100644
              return Err(FixedBatchError::StackExceedsFixedSlab);
          }
 diff --git a/crates/lean-svm-jit/src/runtime.rs b/crates/lean-svm-jit/src/runtime.rs
-index ac4dbc6..899e7d6 100644
+index ac4dbc6..a477d00 100644
 --- a/crates/lean-svm-jit/src/runtime.rs
 +++ b/crates/lean-svm-jit/src/runtime.rs
-@@ -973,12 +973,7 @@ impl SvmEngine {
+@@ -67,6 +67,9 @@ pub enum BuiltinError {
+ /// How deep instructions can nest, the top-level one included.
+ const MAX_INSTRUCTION_STACK_DEPTH: usize = 5;
+ 
++/// How many instructions a transaction can run, calls included.
++pub(crate) const MAX_INSTRUCTION_TRACE_LENGTH: usize = 64;
++
+ /// Instruction execution error (maps cleanly to Solana `TransactionError` / `InstructionError`).
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum ExecError {
+@@ -405,6 +408,8 @@ pub struct SvmEngine {
+     input_pool: Vec<Vec<u8>>,
+     /// The program of each running instruction, the top-level one first.
+     running: Vec<[u8; 32]>,
++    /// How many instructions of the transaction have started, calls included.
++    started: usize,
+ }
+ 
+ impl Default for SvmEngine {
+@@ -437,6 +442,7 @@ impl SvmEngine {
+             heap_pool: Vec::new(),
+             input_pool: Vec::new(),
+             running: Vec::new(),
++            started: 0,
+         };
+         engine.blockhash = Sha256::hash_slices(&[b"lean-svm-jit-genesis-blockhash"]);
+         engine.sync_sysvar_accounts();
+@@ -747,7 +753,7 @@ impl SvmEngine {
+         Ok(())
+     }
+ 
+-    /// Execute a single raw instruction (top-level or CPI).
++    /// Execute a single raw instruction, as the only one of its transaction.
+     #[allow(clippy::too_many_arguments)]
+     pub fn invoke_instruction(
+         &mut self,
+@@ -758,6 +764,31 @@ impl SvmEngine {
+         logs: &mut Vec<String>,
+         return_data: &mut ([u8; 32], Vec<u8>),
+         stack_height: usize,
++    ) -> Result<(), ExecError> {
++        self.started = 0;
++        self.run_instruction(program_id, ix_data, accounts, cu_remaining, logs, return_data, stack_height)
++    }
++
++    /// Counts an instruction of the transaction that starts.
++    fn start_instruction(&mut self) -> Result<(), ExecError> {
++        if self.started >= MAX_INSTRUCTION_TRACE_LENGTH {
++            return Err(ExecError::Builtin(BuiltinError::MaxInstructionTraceLengthExceeded));
++        }
++        self.started += 1;
++        Ok(())
++    }
++
++    /// Execute the next instruction of the transaction (top-level or CPI).
++    #[allow(clippy::too_many_arguments)]
++    fn run_instruction(
++        &mut self,
++        program_id: &[u8; 32],
++        ix_data: &[u8],
++        accounts: &mut [InvokeAccount],
++        cu_remaining: &mut i64,
++        logs: &mut Vec<String>,
++        return_data: &mut ([u8; 32], Vec<u8>),
++        stack_height: usize,
+     ) -> Result<(), ExecError> {
+         // Agave `InvokeContext::push`: a program can call itself, but not one that waits for its own
+         // call to return. What is at this level or below it is left from calls that have ended.
+@@ -765,6 +796,7 @@ impl SvmEngine {
+         if self.running.last() != Some(program_id) && self.running.contains(program_id) {
+             return Err(ExecError::ReentrancyNotAllowed);
+         }
++        self.start_instruction()?;
+         if stack_height > MAX_INSTRUCTION_STACK_DEPTH {
+             return Err(ExecError::CallDepthExceeded);
+         }
+@@ -973,12 +1005,7 @@ impl SvmEngine {
          let mut ser = serialize_parameters_into(pooled_in, program_id, accounts, ix_data);
  
          // Allocate stack & heap regions
@@ -214,6 +506,38 @@ index ac4dbc6..899e7d6 100644
          let mut stack_buf = match self.stack_pool.pop() {
              Some(mut buf) if buf.len() == stack_bytes => {
                  buf.fill(0);
+@@ -1084,7 +1111,7 @@ impl SvmEngine {
+                 }
+             }
+ 
+-            let res = self.invoke_instruction(
++            let res = self.run_instruction(
+                 callee_pid,
+                 callee_data,
+                 &mut callee_accs,
+@@ -1634,6 +1661,7 @@ pub mod compat {
+                 self.history.push_back(message_hash);
+             }
+ 
++            self.engine.started = 0;
+             for (index, ci) in compiled_ixs.iter().enumerate() {
+                 if let Some(at) = instructions_at {
+                     let data = &mut working[at].1.data;
+@@ -1659,10 +1687,11 @@ pub mod compat {
+                     // Like on mainnet a bad signature fails the instruction, so the fee is paid.
+                     return_data.1.clear();
+                     let datas: Vec<&[u8]> = compiled_ixs.iter().map(|ix| &ix.data[..]).collect();
+-                    verify_ed25519_precompile(&ci.data, &datas)
+-                        .map_err(ExecError::from_program_return)
++                    self.engine.start_instruction().and_then(|()| {
++                        verify_ed25519_precompile(&ci.data, &datas).map_err(ExecError::from_program_return)
++                    })
+                 } else {
+-                    self.engine.invoke_instruction(
++                    self.engine.run_instruction(
+                         &prog_id,
+                         &ci.data,
+                         &mut ix_accs,
 diff --git a/crates/lean-svm-jit/src/sbpf.rs b/crates/lean-svm-jit/src/sbpf.rs
 index a458db6..807bf99 100644
 --- a/crates/lean-svm-jit/src/sbpf.rs
@@ -485,390 +809,26 @@ index 8b69885..1440d70 100644
          }
          caller_info_lens.retain(|(pk, _)| synced.contains(pk));
  
-diff --git a/crates/lean-svm-jit/tests/agave_runtime_parity.rs b/crates/lean-svm-jit/tests/agave_runtime_parity.rs
-index 11d6ded..c6151c8 100644
---- a/crates/lean-svm-jit/tests/agave_runtime_parity.rs
-+++ b/crates/lean-svm-jit/tests/agave_runtime_parity.rs
-@@ -99,13 +99,14 @@ const FUNDS: u64 = 10_000_000;
- #[derive(Debug, PartialEq)]
- struct Outcome {
-     result: &'static str,
-+    units: u64,
-     a: Option<(u64, usize, Address)>,
-     b: Option<(u64, usize, Address)>,
- }
- 
- /// The two libraries spell errors differently; the named account errors must still match.
- fn error_kind(error: &str) -> &'static str {
--    ["MissingAccount", "UnbalancedInstruction"]
-+    ["MissingAccount", "UnbalancedInstruction", "PrivilegeEscalation"]
-         .into_iter()
-         .find(|k| error.contains(k))
-         .unwrap_or("Err")
-@@ -136,12 +137,12 @@ macro_rules! run_on {
-         let ix = Instruction { program_id: addr(CALLER_ID), accounts, data: vec![] };
-         let msg = Message::new_with_blockhash(&[ix], Some(&payer.pubkey()), &svm.latest_blockhash());
-         let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), &[&payer]).unwrap();
--        let result = match svm.send_transaction(tx) {
--            Ok(_) => "Ok",
--            Err(e) => error_kind(&format!("{:?}", e.err)),
-+        let (result, units) = match svm.send_transaction(tx) {
-+            Ok(meta) => ("Ok", meta.compute_units_consumed),
-+            Err(e) => (error_kind(&format!("{:?}", e.err)), e.meta.compute_units_consumed),
-         };
-         let view = |a: Option<Account>| a.map(|a| (a.lamports, a.data.len(), a.owner));
--        Outcome { result, a: view(svm.get_account(&addr(A_ID))), b: view(svm.get_account(&addr(B_ID))) }
-+        Outcome { result, units, a: view(svm.get_account(&addr(A_ID))), b: view(svm.get_account(&addr(B_ID))) }
-     }};
- }
- 
-@@ -162,18 +163,24 @@ fn add_lamports(p: &mut Asm, account: i32, delta: i32) {
-     p.op(0x7b, 8, 2, 0, 0);
- }
- 
--/// `sol_invoke_signed_c` to the callee, naming `metas` as writable and passing `infos`.
--fn invoke(p: &mut Asm, metas: &[i32], infos: &[i32]) {
-+/// At `fp - 64`, an instruction to the callee with `metas`: an account and its flags, 1 for writable and 0x100 for signer.
-+fn store_instruction(p: &mut Asm, metas: &[(i32, i32)]) {
-     p.store_addr(-64, 6, CALLEE + KEY); // program id
-     p.store_addr(-56, 10, -128); // metas
-     p.store_imm(-48, metas.len() as i32);
-     p.store_addr(-40, 10, -16); // no data
-     p.store_imm(-32, 0);
--    for (i, &account) in metas.iter().enumerate() {
-+    for (i, &(account, flags)) in metas.iter().enumerate() {
-         let at = -128 + 16 * i as i16;
-         p.store_addr(at, 6, account + KEY);
--        p.store_imm(at + 8, 1); // writable, not signer
-+        p.store_imm(at + 8, flags);
-     }
-+}
-+
-+/// `sol_invoke_signed_c` to the callee, naming `metas` as writable and passing `infos`.
-+fn invoke(p: &mut Asm, metas: &[i32], infos: &[i32]) {
-+    let writable: Vec<(i32, i32)> = metas.iter().map(|&account| (account, 1)).collect();
-+    store_instruction(p, &writable);
-     for (i, &account) in infos.iter().enumerate() {
-         let at = -320 + 56 * i as i16;
-         p.store_addr(at, 6, account + KEY);
-@@ -308,6 +315,49 @@ fn invoke_at_stack_program_id(p: &mut Asm) {
-     p.syscall("sol_invoke_signed_c");
- }
- 
-+/// Agave checks the accounts of a called instruction, then whether the infos can be read, and only then charges for the
-+/// infos. So neither a refused call nor one with unreadable infos pays for them.
-+#[test]
-+fn a_call_pays_for_its_infos_after_its_accounts_are_checked() {
-+    const WRITABLE: i32 = 1;
-+    const SIGNER: i32 = 0x100;
-+    // Keys that are no account of the caller: one that the transaction has, and one that it does not have.
-+    let caller_program = A + OWNER - KEY;
-+    let unknown = A + DATA - KEY;
-+    let cases: [(&str, &[(i32, i32)], &str); 10] = [
-+        ("allowed", &[(A, WRITABLE), (B, 0)], ""),
-+        ("no accounts", &[], ""),
-+        ("writable", &[(CALLEE, WRITABLE)], "PrivilegeEscalation"),
-+        ("signer", &[(A, SIGNER)], "PrivilegeEscalation"),
-+        ("second account", &[(A, WRITABLE), (B, SIGNER)], "PrivilegeEscalation"),
-+        ("not passed to the caller", &[(caller_program, 0)], "MissingAccount"),
-+        ("unknown", &[(unknown, 0)], "MissingAccount"),
-+        ("not passed, then signer", &[(caller_program, 0), (A, SIGNER)], "MissingAccount"),
-+        ("signer, then not passed", &[(A, SIGNER), (caller_program, 0)], "PrivilegeEscalation"),
-+        // The privileges of a repeated account are asked for together, where it stands first.
-+        ("repeated", &[(A, 0), (caller_program, 0), (A, SIGNER)], "PrivilegeEscalation"),
-+    ];
-+    for (case, metas, refused) in cases {
-+        for infos in [0, 3, 4, 64, 255, 256] {
-+            for unreadable in [0, 0x2_0000_0000 - 8] {
-+                let code = caller(|p| {
-+                    store_instruction(p, metas);
-+                    p.addr(1, 10, -64);
-+                    p.imm64(2, unreadable);
-+                    p.op(0xb7, 3, 0, 0, infos);
-+                    p.op(0xb7, 4, 0, 0, 0);
-+                    p.op(0xb7, 5, 0, 0, 0);
-+                    p.syscall("sol_invoke_signed_c");
-+                });
-+                let out = agree(&format!("{case}, {infos} infos at {unreadable:#x}"), &code, true);
-+                if !refused.is_empty() {
-+                    assert_eq!(out.result, refused, "{case}");
-+                }
-+            }
-+        }
+diff --git a/crates/lean-svm-jit/src/transaction.rs b/crates/lean-svm-jit/src/transaction.rs
+index 413a636..3ff6c56 100644
+--- a/crates/lean-svm-jit/src/transaction.rs
++++ b/crates/lean-svm-jit/src/transaction.rs
+@@ -8,7 +8,7 @@ use crate::builtins::{
+ };
+ use crate::memory::RuntimeAccount;
+ use crate::runtime::{
+-    BuiltinError, ExecError, SvmEngine, DEFAULT_FEE_PER_SIG, MAX_COMPUTE_BUDGET,
++    BuiltinError, ExecError, SvmEngine, DEFAULT_FEE_PER_SIG, MAX_COMPUTE_BUDGET, MAX_INSTRUCTION_TRACE_LENGTH,
+ };
+ use crate::syscalls::RentData;
+ use solana_address::Address;
+@@ -91,6 +91,9 @@ pub(crate) fn check_form(
+     engine: &SvmEngine,
+ ) -> Result<Accounts, ExecError> {
+     tx.sanitize().map_err(|_| ExecError::SanitizeFailure)?;
++    if tx.message.instructions().len() > MAX_INSTRUCTION_TRACE_LENGTH {
++        return Err(ExecError::SanitizeFailure);
 +    }
-+}
-+
- #[test]
- fn syscall_argument_checks_match() {
-     const HEAP: u64 = 0x3_0000_0000;
-diff --git a/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs b/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs
-index 560f834..be3ec6a 100644
---- a/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs
-+++ b/crates/lean-svm-jit/tests/audit_r20_p0_regressions.rs
-@@ -1248,6 +1248,7 @@ fn check_against_interpreter(name: &str, text: &[u8], entry: usize, mut regs: [u
-             assert_eq!(ctx.regs[..10], want.regs[..10], "{name}, lazy={lazy}: registers");
-             assert_eq!(m1, regions[1].1, "{name}, lazy={lazy}: account 1");
-             assert_eq!(m2, regions[2].1, "{name}, lazy={lazy}: account 2");
-+            assert!(stack == regions[0].1, "{name}, lazy={lazy}: stack");
-         }
-     }
- }
-@@ -1470,3 +1471,128 @@ fn issue16_random_fused_blocks_match_interpreter() {
-         check_against_interpreter(&format!("case {case}"), &text, 0, regs, &numbered_bytes(1), &numbered_bytes(101));
-     }
- }
-+
-+// ============================================================================
-+// Issue #67: a callee without a frame of its own that is left for code compiled elsewhere
-+// ============================================================================
-+
-+/// The caller keeps values in r6..r9 and on its stack around three calls. The callee saves little or nothing, by what it
-+/// uses, and leaves through `exit_shape` for a target near or far: far is outside the code that is compiled with it. There
-+/// it uses all registers and its stack, so that they have to be as after a plain call.
-+#[test]
-+fn issue67_a_callee_is_left_in_every_way_near_and_far() {
-+    const CALLEE: usize = 24;
-+    // What the callee uses, which decides what is saved for it.
-+    let uses: [(&str, &[u64]); 7] = [
-+        ("nothing", &[]),
-+        ("r6", &[enc(0xb7, 6, 0, 0, 61)]),
-+        ("stack", &[enc(0x7b, 10, 1, -16, 0)]),
-+        ("r6 and stack", &[enc(0xb7, 6, 0, 0, 61), enc(0x7b, 10, 1, -16, 0)]),
-+        ("r6, r7", &[enc(0xb7, 6, 0, 0, 61), enc(0xb7, 7, 0, 0, 71)]),
-+        ("r6, r7, r8", &[enc(0xb7, 6, 0, 0, 61), enc(0xb7, 7, 0, 0, 71), enc(0xb7, 8, 0, 0, 81)]),
-+        ("all", &[enc(0xb7, 6, 0, 0, 61), enc(0xb7, 7, 0, 0, 71), enc(0xb7, 8, 0, 0, 81), enc(0xb7, 9, 0, 0, 91)]),
-+    ];
-+    // Code that jumps to the target or goes on behind it. `LEAVE` stands for the offset.
-+    const LEAVE: i16 = i16::MAX;
-+    let shapes: [(&str, &[u64]); 11] = [
-+        ("ja", &[enc(0x05, 0, 0, LEAVE, 0)]),
-+        ("jeq", &[enc(0x1d, 3, 4, LEAVE, 0)]),
-+        ("jne, then ja", &[enc(0x5d, 3, 4, 1, 0), enc(0x05, 0, 0, LEAVE, 0)]),
-+        ("loop, left at its head", &[enc(0x1d, 3, 4, LEAVE, 0), enc(0x07, 5, 0, 0, 1), enc(0xa5, 5, 0, -3, 15)]),
-+        ("loop, left in the middle", &[
-+            enc(0x07, 5, 0, 0, 1),
-+            enc(0x1d, 5, 3, LEAVE, 0),
-+            enc(0x07, 0, 0, 0, 3),
-+            enc(0xa5, 5, 0, -4, 15),
-+        ]),
-+        ("loop, left at its end", &[enc(0x07, 5, 0, 0, 1), enc(0xa5, 5, 0, -2, 15), enc(0x05, 0, 0, LEAVE, 0)]),
-+        ("loop over account bytes", &[
-+            enc(0xbf, 0, 1, 0, 0),
-+            enc(0x0f, 0, 5, 0, 0),
-+            enc(0x71, 0, 0, 0, 0),
-+            enc(0x1d, 0, 3, LEAVE, 0),
-+            enc(0x07, 5, 0, 0, 1),
-+            enc(0xa5, 5, 0, -6, 15),
-+        ]),
-+        ("loop that compares two accounts", &[
-+            enc(0xbf, 0, 1, 0, 0),
-+            enc(0x0f, 0, 5, 0, 0),
-+            enc(0x71, 0, 0, 0, 0),
-+            enc(0xbf, 4, 2, 0, 0),
-+            enc(0x0f, 4, 5, 0, 0),
-+            enc(0x71, 4, 4, 0, 0),
-+            enc(0x5d, 0, 4, LEAVE, 0),
-+            enc(0x07, 5, 0, 0, 1),
-+            enc(0xa5, 5, 0, -9, 32),
-+        ]),
-+        ("length check", &[enc(0xa5, 3, 0, LEAVE, 4), enc(0x07, 3, 0, 0, -4), enc(0xbf, 0, 3, 0, 0)]),
-+        ("overflow check", &[
-+            enc(0xbf, 5, 3, 0, 0),
-+            enc(0x0f, 5, 4, 0, 0),
-+            enc(0xb7, 0, 0, 0, 1),
-+            enc(0xad, 5, 3, 1, 0),
-+            enc(0xb7, 0, 0, 0, 0),
-+            enc(0x57, 0, 0, 0, 1),
-+            enc(0x55, 0, 0, LEAVE, 0),
-+            enc(0x15, 5, 0, 1, 0),
-+            enc(0x07, 5, 0, 0, 1),
-+        ]),
-+        ("comparison as a number", &[
-+            enc(0xb7, 0, 0, 0, 1),
-+            enc(0x1d, 3, 4, 1, 0),
-+            enc(0xb7, 0, 0, 0, 0),
-+            enc(0x55, 0, 0, LEAVE, 0),
-+        ]),
-+    ];
-+    for (used, prologue) in uses {
-+        for (shape, code) in shapes {
-+            for distance in [40usize, 255, 256, 300, 700] {
-+                let mut text = vec![
-+                    enc(0xb7, 6, 0, 0, 1006),
-+                    enc(0xb7, 7, 0, 0, 1007),
-+                    enc(0xb7, 8, 0, 0, 1008),
-+                    enc(0xb7, 9, 0, 0, 1009),
-+                    enc(0x7a, 10, 0, -8, 7),
-+                ];
-+                for round in 0..3 {
-+                    text.push(enc(0xb7, 5, 0, 0, 0));
-+                    text.push(enc(0x85, 0, 0, 0, CALLEE as i32));
-+                    text.push(enc(0x7b, 10, 0, -24 - 8 * round, 0));
-+                }
-+                text.push(enc(0x79, 5, 10, -8, 0));
-+                text.push(enc(0x95, 0, 0, 0, 0));
-+                text.resize(CALLEE, enc(0x95, 0, 0, 0, 0));
-+                text.extend(prologue);
-+                for insn in code {
-+                    let leave = (insn >> 16) as u16 as i16 == LEAVE;
-+                    let off = (CALLEE + distance - text.len() - 1) as u64;
-+                    text.push(if leave { (insn & !0xffff_0000) | (off << 16) } else { *insn });
-+                }
-+                text.push(enc(0x07, 0, 0, 0, 2));
-+                text.resize(CALLEE + distance, enc(0x95, 0, 0, 0, 0));
-+                text.extend([
-+                    enc(0x7b, 10, 6, -8, 0),
-+                    enc(0x7b, 10, 7, -16, 0),
-+                    enc(0x7b, 10, 8, -32, 0),
-+                    enc(0x7b, 10, 9, -40, 0),
-+                    enc(0xb7, 6, 0, 0, 62),
-+                    enc(0xb7, 7, 0, 0, 72),
-+                    enc(0xb7, 8, 0, 0, 82),
-+                    enc(0xb7, 9, 0, 0, 92),
-+                    enc(0xb7, 0, 0, 0, 5),
-+                    enc(0x95, 0, 0, 0, 0),
-+                ]);
-+                let text = pack(&text);
-+                let (one, mut two) = (numbered_bytes(1), numbered_bytes(1));
-+                two[20] = 0;
-+                for (r3, r4) in [(0, 0), (9, 9), (9, 4), (3, 8), (u64::MAX, 2), (12, u64::MAX)] {
-+                    let mut regs = [0u64; 11];
-+                    regs[3] = r3;
-+                    regs[4] = r4;
-+                    let name = format!("callee uses {used}, {shape}, target {distance} on, r3 = {r3}, r4 = {r4}");
-+                    check_against_interpreter(&name, &text, 0, regs, &one, &two);
-+                }
-+            }
-+        }
-+    }
-+}
-diff --git a/crates/lean-svm-jit/tests/memory_regions.rs b/crates/lean-svm-jit/tests/memory_regions.rs
-index 938befb..4133647 100644
---- a/crates/lean-svm-jit/tests/memory_regions.rs
-+++ b/crates/lean-svm-jit/tests/memory_regions.rs
-@@ -1,5 +1,6 @@
- //! The data of each account is a region of its own (SIMD-0460): what loads, stores, merged accesses, syscalls and
--//! calls may touch, compared with real `litesvm` in both JIT modes.
-+//! calls may touch, compared with real `litesvm` in both JIT modes. So are the stack frames, which have no gap between
-+//! them with it.
- 
- use agave_feature_set::{account_data_direct_mapping, syscall_parameter_address_restrictions, FeatureSet};
- use agave_feature_set::virtual_address_space_adjustments;
-@@ -43,6 +44,30 @@ fn elf(ops: &[Op]) -> Vec<u8> {
-     [elf, text].concat()
- }
- 
-+/// The same for sBPF v0, which needs a section for the code.
-+fn elf_v0(ops: &[Op]) -> Vec<u8> {
-+    let text = elf(ops).split_off(120);
-+    let names = b"\0.text\0.shstrtab\0";
-+    let (size, names_at) = (text.len() as u64, 120 + text.len() as u64);
-+    let sections_at = (names_at + names.len() as u64).next_multiple_of(8);
-+    let mut elf = vec![0u8; 120];
-+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-+    elf.extend([&text[..], names].concat());
-+    elf.resize(sections_at as usize + 3 * 64, 0);
-+    let mut put = |at: u64, v: u64, n: usize| elf[at as usize..][..n].copy_from_slice(&v.to_le_bytes()[..n]);
-+    for (at, v, n) in [(16, 3, 2), (18, 247, 2), (20, 1, 4), (24, 120, 8), (32, 64, 8), (40, sections_at, 8), (52, 64, 2),
-+        (54, 56, 2), (56, 1, 2), (58, 64, 2), (60, 3, 2), (62, 2, 2), (64, 1, 4), (68, 5, 4), (72, 120, 8), (80, 120, 8),
-+        (88, 120, 8), (96, size, 8), (104, size, 8), (112, 8, 8)] {
-+        put(at, v, n);
-+    }
-+    for (section, values) in [(1, [1 | 1 << 32, 6, 120, 120, size]), (2, [7 | 3 << 32, 0, 0, names_at, names.len() as u64])] {
-+        for (i, v) in values.into_iter().enumerate() {
-+            put(sections_at + section * 64 + 8 * i as u64, v, 8);
-+        }
-+    }
-+    elf
-+}
-+
- fn lddw(reg: u8, v: u64) -> [Op; 2] {
-     [(0x18, reg, 0, v as i32), (0, 0, 0, (v >> 32) as i32)]
- }
-@@ -85,7 +110,10 @@ fn name_of(err: String) -> String {
-         name = name.strip_prefix(wrapper).unwrap_or(name);
-     }
-     let end = name.find(|c: char| !c.is_alphanumeric()).unwrap_or(name.len());
--    name[..end].replace("AccessViolation", "ProgramFailedToComplete")
-+    match &name[..end] {
-+        "AccessViolation" | "CallDepthExceeded" => "ProgramFailedToComplete".to_string(),
-+        other => other.to_string(),
-+    }
- }
- 
- fn key(n: usize) -> Address {
-@@ -109,7 +137,7 @@ macro_rules! send {
- 
- /// Runs every program on the same accounts, the way `with` gives its instruction data.
- macro_rules! run_all {
--    ($svm:expr, $programs:expr) => {{
-+    ($svm:expr, $programs:expr, $elf:expr) => {{
-         let mut svm = $svm;
-         let payer = Keypair::new_from_array([3; 32]);
-         svm.airdrop(&payer.pubkey(), FUNDS).unwrap();
-@@ -124,7 +152,7 @@ macro_rules! run_all {
-                 let account = Account { lamports: FUNDS, data: vec![n as u8 + 1; len as usize], owner, ..Default::default() };
-                 svm.set_account(key(n), account).unwrap();
-             }
--            svm.add_program(MINE, &elf(ops)).unwrap();
-+            svm.add_program(MINE, &$elf(ops)).unwrap();
-             svm.expire_blockhash();
-             let result = send!(svm, MINE, vec![&payer], metas.clone(), vec![]);
-             let data: Vec<Vec<u8>> = (0..ACCOUNTS.len()).map(|n| svm.get_account(&key(n)).unwrap().data).collect();
-@@ -136,9 +164,13 @@ macro_rules! run_all {
- 
- /// Compares every program on both engines; returns how often each result was seen.
- fn compare(programs: &[Vec<Op>]) -> std::collections::BTreeMap<String, usize> {
--    let expected = run_all!(agave(), programs);
-+    compare_as(elf, programs)
-+}
-+
-+fn compare_as(elf: fn(&[Op]) -> Vec<u8>, programs: &[Vec<Op>]) -> std::collections::BTreeMap<String, usize> {
-+    let expected = run_all!(agave(), programs, elf);
-     for mode in [JitMode::OnTheFly, JitMode::Eager] {
--        let seen = run_all!(Jit::new().with_jit_mode(mode), programs);
-+        let seen = run_all!(Jit::new().with_jit_mode(mode), programs, elf);
-         let cases = programs.iter().zip(&seen).zip(&expected);
-         let wrong: Vec<_> = cases.filter(|((_, seen), expected)| seen != expected).collect();
-         for ((ops, seen), expected) in wrong.iter().take(9) {
-@@ -320,3 +352,40 @@ fn a_call_changes_what_the_caller_may_touch() {
-     assert!(results[..6].iter().filter(|r| *r == "ok").count() == 5, "{results:?}");
-     assert!(results[11].contains("ExternalAccountDataModified"), "{results:?}");
- }
-+
-+/// Each call gets the next 4096 bytes of the stack, 64 in all, in sBPF v0 as in v3.
-+#[test]
-+fn stack_frames_follow_each_other() {
-+    const FRAME: i32 = 4096;
-+    let account = lddw(3, data_at(&ACCOUNTS.map(|a| a.0), 0));
-+    // Stores two words of the first frame in the account, where the test sees them.
-+    let show = [(0x79, 0xa4, -8, 0), (0x7b, 0x43, 0, 0), (0x79, 0xa4, -4096, 0), (0x7b, 0x43, 8, 0)];
-+    let at = |from_r10: i32| [(0xbf, 0xa2, 0, 0), (0x07, 2, 0, from_r10)];
-+    let mut programs = Vec::new();
-+    for frames in [-2, -1, 0, 1, 2, 62, 63, 64, 126, 127] {
-+        for near in [-9, -8, -4, 0, 8] {
-+            let target = at(frames * FRAME + near);
-+            // The first frame writes there, and a called one does.
-+            programs.push([&account[..], &target, &[(0x7a, 2, 0, 9)], &show, &EXIT].concat());
-+            let call = [(0x7a, 10, -8, 7), (0x7a, 10, -4096, 8), (0x85, 0x10, 0, show.len() as i32 + 2)];
-+            programs.push([&account[..], &call, &show, &EXIT, &target, &[(0x7a, 2, 0, 9)], &EXIT].concat());
-+        }
-+    }
-+    for calls in [1, 2, 62, 63, 64, 65] {
-+        // Every frame keeps how many calls are left, and adds it up on the way back.
-+        programs.push(
-+            [
-+                &account[..],
-+                &[(0xb7, 2, 0, calls), (0xb7, 5, 0, 0), (0x85, 0x10, 0, 3), (0x7b, 0x53, 0, 0)],
-+                &EXIT,
-+                &[(0x7b, 0x2a, -8, 0), (0x07, 2, 0, -1), (0x15, 2, 1, 0), (0x85, 0x10, 0, -4)],
-+                &[(0x79, 0xa4, -8, 0), (0x0f, 0x45, 0, 0), (0x95, 0, 0, 0)],
-+            ]
-+            .concat(),
-+        );
-+    }
-+    for elf in [elf, elf_v0] {
-+        let counts = compare_as(elf, &programs);
-+        assert!(counts["ok"] > 40 && counts.len() > 1);
-+    }
-+}
+     let accounts = match &tx.message {
+         VersionedMessage::V0(message) => {
+             let tables = &message.address_table_lookups;

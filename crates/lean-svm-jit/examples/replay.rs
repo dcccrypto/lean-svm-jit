@@ -47,6 +47,8 @@ fn compare(x: &Out, y: &Out, fixed: &[bool]) -> Vec<String> {
     o
 }
 fn unb58(s: &str) -> Vec<u8> { let a = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"; let mut o: Vec<u8> = vec![]; for c in s.bytes() { let mut n = a.iter().position(|x| *x == c).unwrap(); for b in o.iter_mut() { n += *b as usize * 58; *b = n as u8; n >>= 8 } while n > 0 { o.push(n as u8); n >>= 8 } } o.extend(s.bytes().take_while(|c| *c == b'1').map(|_| 0)); o.reverse(); o }
+/// A line without its addresses and numbers.
+fn shape(l: &str) -> String { l.split_once(": ").map_or(l, |x| x.1).split(' ').map(|w| { let t = w.trim_matches(|c: char| !c.is_ascii_alphanumeric()); if t.len() > 30 || t.parse::<u64>().is_ok() || t.starts_with("0x") { "#" } else { w } }).collect::<Vec<_>>().join(" ") }
 struct Rng(u64);
 impl Rng {
     fn n(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0.wrapping_mul(0x2545F4914F6CDD1D) >> 11 }
@@ -194,7 +196,7 @@ fn main() {
                     for _ in 0..fuzz { vn += 1; let id = seed * 1_000_000_000 + vn; let mut g = Rng(id.wrapping_mul(0x9E3779B97F4A7C15) | 1); for _ in 0..3 { g.n(); }
                         let Some((what, t, p)) = vary(&mut g, &tx, &pre, r.cu) else { continue };
                         let [r, e, z] = f.run(&keys, &p, &t); note(&mut vc, format!("{what}: {}", if r.err.is_empty() { "ok" } else { "refused" }), "");
-                        for (n, o) in [("eager", &e), ("lazy", &z)] { for d in compare(&r, o, &fixed) { let more = if d.starts_with("logs") { first_diff(&r.logs, &o.logs) } else { format!("cu {} / {} err {} / {}", r.cu, o.cu, r.err, o.err) }; note(&mut varied, format!("{n}: {d}"), &format!("{what} {id} {at} {more}")) } } }
+                        for (n, o) in [("eager", &e), ("lazy", &z)] { for d in compare(&r, o, &fixed) { let more = if d.starts_with("logs") { first_diff(&r.logs, &o.logs) } else { format!("cu {} / {} err {} / {}", r.cu, o.cu, r.err, o.err) }; note(&mut varied, format!("{n}: {d}{}", if d.starts_with("logs") { shape(&more) } else { String::new() }), &format!("{what} {id} {at} {more}")) } } }
                 }
                 if let (1.., Some(f), false) = (env("TIME", 0), free.as_mut(), unknown) { // mean time of one simulation, signatures not checked
                     w.clock(&f.lazy.get_sysvar()); f.run(&keys, &pre, &tx); for (k, p) in keys.iter().zip(&pre) { if let Some(p) = p { f.lazy.set_account(*k, p.as_ref().map_or(Account::default(), |a| a.full())).unwrap() } }
