@@ -204,3 +204,10 @@ fn frames() {
         all("address of the callee's frame", v3, &code);
     }
 }
+
+/// A Rust program built by cargo-build-sbf; see src-of-bigframe.
+#[test]
+fn compiled() {
+    let elf: &[u8] = include_bytes!("bigframe.so");
+    println!("compiled program\n  litesvm 0.18.5   {}\n  jit eager        {}\n  jit on the fly   {}", run!(Ref::new(), elf), run!(Jit::new().with_jit_mode(JitMode::Eager), elf), run!(Jit::new().with_jit_mode(JitMode::OnTheFly), elf));
+}
