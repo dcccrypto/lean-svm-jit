@@ -1,0 +1,29 @@
+name: runs-b
+on: { push: { branches: [runs-b] } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git clone -q https://github.com/aeyakovenko/lean-svm-jit repo && git -C repo checkout -q 3fadd19
+          d=repo/crates/lean-svm-jit; mkdir -p $d/examples; cp diffrun.rs hub.so hub_names.txt $d/examples/; cp manifest.toml $d/Cargo.toml; cp manifest.lock $d/Cargo.lock
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - run: cd repo/crates/lean-svm-jit && cargo build --release --locked --example diffrun 2>&1 | tail -20
+      - uses: actions/upload-artifact@v4
+        with: { name: bin, path: repo/crates/lean-svm-jit/target/release/examples/diffrun, retention-days: 3 }
+  run:
+    needs: build
+    strategy: { fail-fast: false, matrix: { part: [1, 2, 3, 4] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bin }
+      - run: chmod +x diffrun && EPOCH=1 ./run.sh ${{ matrix.part }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "res-${{ matrix.part }}", path: res.cms, retention-days: 14 }
