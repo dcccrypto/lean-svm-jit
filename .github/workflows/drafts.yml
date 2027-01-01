@@ -31,8 +31,8 @@ jobs:
       - run: |
           set +e; grep -m1 "model name" /proc/cpuinfo; cd t; export CARGO_TARGET_DIR=$PWD/../target
           cp -r crates/lean-svm-jit/tests/devnet_replay.rs crates/lean-svm-jit/tests/fixtures/percolator_devnet.bin.gz /tmp/
-          git fetch -q origin 3fadd19 draft/faster-calls-4 draft/everything-4 draft/runtime-logs 2>&1 | tail -1
+          git fetch -q origin 3fadd19 draft/faster-calls-4 draft/everything-5 draft/runtime-logs 2>&1 | tail -1
           b() { git checkout -q -f $2 && cp /tmp/devnet_replay.rs crates/lean-svm-jit/tests/ && cp /tmp/percolator_devnet.bin.gz crates/lean-svm-jit/tests/fixtures/ && (cd crates/lean-svm-jit; cargo test --release --test devnet_replay --no-run 2>&1 | grep -E "^error|^warning" -A9; x=$(ls -t $(find ../../../target/release -type f -perm -u+x -name 'devnet_replay-*') | head -1); cp $x ../../../run-$1); git checkout -q -f .; }
-          b main 3fadd19; b faster origin/draft/faster-calls-4; b everything origin/draft/everything-4
+          b main 3fadd19; b faster origin/draft/faster-calls-4; b everything origin/draft/everything-5
           git checkout -q -f origin/draft/recorded-exchange; cd crates/lean-svm-jit
           for r in 1 2; do for v in main faster everything; do ../../../run-$v --nocapture --test-threads 1 $([ $r = 2 ] && echo speed) 2>&1 | grep -E "^test a_|panicked| ns," | sed "s/^/$v /"; done; done
