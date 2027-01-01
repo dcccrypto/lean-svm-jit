@@ -1,0 +1,3 @@
+import Bytes
+#print axioms Bytes.TransferChecked.transfer_checked_on_mainnet
+#print axioms Bytes.TransferChecked.blk225_is_transfer_checked

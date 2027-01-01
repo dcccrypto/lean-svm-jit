@@ -26,6 +26,9 @@ jobs:
       - name: s3
         if: always()
         run: cd t && bash b.sh Bytes.TransferChecked
+      - name: s3b
+        if: always()
+        run: cd t && bash b.sh Bytes.TransferCheckedSpec
       - name: s4
         if: always()
         run: cd t/g && python3 -I make_cases.py ../d/p.so ../cases.txt 300 && python3 -I make_cases.py ../d/p.so ../cases2.txt 300 checked
@@ -35,9 +38,15 @@ jobs:
       - name: s6
         if: always()
         run: cd t && lake env lean Test2.lean > o.log 2>&1; r=$?; tail -8 o.log | cut -c1-600; exit $r
+      - name: s6b
+        if: always()
+        run: cd t && lake env lean Test3.lean > o.log 2>&1; r=$?; tail -8 o.log | cut -c1-600; exit $r
       - name: s7
         if: always()
         run: cd t && bash b.sh Bytes && lake env lean Ax.lean > o.log 2>&1; r=$?; tr '\n' ' ' < o.log | sed 's/Bytes\./\nBytes./g' | cut -c1-300; exit $r
+      - name: s7b
+        if: always()
+        run: cd t && lake env lean Ax2.lean > o.log 2>&1; r=$?; tr '\n' ' ' < o.log | sed 's/Bytes\./\nBytes./g' | cut -c1-300; exit $r
       - name: s8
         if: always()
         run: cd t && bash mut.sh
