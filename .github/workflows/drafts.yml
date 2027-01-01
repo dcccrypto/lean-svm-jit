@@ -5,17 +5,23 @@ on:
 permissions:
   contents: read
 jobs:
-  speed:
+  profile:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
           ref: draft/recorded-exchange
       - run: |
-          grep -m1 "model name" /proc/cpuinfo; cd crates/lean-svm-jit
-          cargo test --release --test devnet_replay -- --nocapture --test-threads 1 2>&1 | grep -E "^test|transactions|litesvm|error"
-          cargo test --release --test devnet_replay -- --nocapture --test-threads 1 speed 2>&1 | grep -E "litesvm"
+          grep -m1 "model name" /proc/cpuinfo
+          sudo apt-get install -y linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          cd crates/lean-svm-jit
+          # the eager engine alone, more rounds, so that the samples are its own
+          sed -i 's/time!(reference, sent.tx), time!(eager, sent.tx), time!(lazy, sent.tx)/(1, sent.units), time!(eager, sent.tx), (1, sent.units)/; s/(0\.\.3).map/(0..30).map/' tests/devnet_replay.rs
+          export CARGO_PROFILE_RELEASE_DEBUG=1
+          cargo test --release --test devnet_replay --no-run 2>&1 | tail -1
+          bin=$(ls -t target/release/deps/devnet_replay-* ../../target/release/deps/devnet_replay-* 2>/dev/null | grep -v '\.d$' | head -1)
+          perf record -e cpu-clock -F 999 --call-graph dwarf,16384 -o /tmp/p.data $bin --nocapture speed 2>&1 | grep -E "ns,|transactions|samples|error" || true
+          perf record -e cpu-clock -F 2999 -o /tmp/q.data $bin --nocapture speed 2>&1 | grep -E "ns,|samples|error" || true
+          echo "## FLAT"; perf report -i /tmp/q.data --stdio --no-children --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60 | cut -c1-170
+          echo "## CHILDREN"; timeout 500 perf report -i /tmp/p.data --stdio --children -g none --sort symbol --no-inline 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90 | cut -c1-170
