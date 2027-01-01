@@ -1,5 +1,6 @@
 mod engines;
 mod gen;
+mod real;
 use engines::*;
 use std::io::Write;
 
@@ -101,7 +102,7 @@ fn shrink(c: &Case, e: usize) -> Case {
     for _ in 0..4 {
         let n = c.text.len() / 8;
         let mut changed = false;
-        for len in [32, 16, 8, 4, 2, 1] {
+        for len in [2048, 512, 128, 32, 16, 8, 4, 2, 1] {
             let mut pc = n as i64 - len;
             while pc >= 0 { // really delete, and move the jumps
                 if let Some(d) = cut(&c, pc as usize, len as usize) { if same(&d) { c = d; changed = true; } }
@@ -147,6 +148,21 @@ fn cut(c: &Case, at: usize, len: usize) -> Option<Case> {
     Some(d)
 }
 
+/// The last syscalls and the end of both runs.
+fn both(c: &Case, e: usize) -> String {
+    let (mut m, mut s) = (c.mem.clone(), String::new());
+    let mut show = |who: &str, r: &Res, m: &Mem| {
+        s += &format!("  {who}: {:?} {} cu left {} syscalls {}\n", r.out, r.note, r.cu, r.sys.len());
+        for x in r.sys.iter().rev().take(2) {
+            let text = m.iter().find(|g| x[1] >= g.va && x[1] - g.va + x[2] <= g.len() as u64 && x[2] < 300).map(|g| String::from_utf8_lossy(&g.data()[(x[1] - g.va) as usize..(x[1] - g.va + x[2]) as usize]).to_string());
+            s += &format!("    {} {:x?} {:?}\n", String::from_utf8_lossy(SYS[x[0] as usize]), &x[1..6], text);
+        }
+    };
+    if let Ok(r) = reference(c, &mut m, false) { show("interpreter", &r, &m); }
+    if e < 5 { let mut m = c.mem.clone(); if let Ok(p) = compile_b(c, matches!(e, 1 | 3 | 4), e == 4) { let r = run_b(c, &p, &mut m, matches!(e, 2 | 3)); show(ENG[e], &r, &m); } }
+    s
+}
+
 fn report(seed: u64, c: &Case, all: &[(usize, String)]) -> String {
     let mut s = format!("=== seed {seed} v{} cu {} entry {} regs {:x?}\n", c.ver, c.cu, c.entry, c.regs);
     for r in &c.mem { s += &format!("  region {:#x} len {} w {}\n", r.va, r.len(), r.w); }
@@ -161,6 +177,66 @@ fn main() {
     let ver = get("--ver").map(|x| x.parse().unwrap());
     let only = get("--eng").map(|x| x.parse().unwrap());
     let (out, last) = (get("--out").unwrap_or("out.txt".into()), get("--last").unwrap_or("last.txt".into()));
+    if let Some(p) = get("--asm") { // lines: name | ver | entry | r1=..,r5=.. | op d s o k; op d s o k; ...
+        for l in std::fs::read_to_string(p).unwrap().lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+            let f: Vec<&str> = l.split('|').map(|x| x.trim()).collect();
+            let num = |s: &str| -> i64 { let (n, s) = if let Some(s) = s.strip_prefix('-') { (-1, s) } else { (1, s) }; n * if let Some(h) = s.strip_prefix("0x") { i64::from_str_radix(h, 16).unwrap() } else { s.parse().unwrap() } };
+            let mut text = vec![];
+            for i in f[4].split(';').map(|x| x.trim()).filter(|x| !x.is_empty()) {
+                let w: Vec<&str> = i.split_whitespace().collect();
+                text.extend([u8::from_str_radix(w[0], 16).unwrap(), num(w[1]) as u8 | (num(w[2]) as u8) << 4]);
+                text.extend((num(w[3]) as i16).to_le_bytes());
+                text.extend((num(w[4]) as i32).to_le_bytes());
+            }
+            let mut regs = [0u64; 10];
+            for r in f[3].split(',').filter(|x| !x.is_empty()) { let (a, b) = r.split_once('=').unwrap(); regs[a.trim()[1..].parse::<usize>().unwrap()] = num(b.trim()) as u64; }
+            let ver: u8 = f[1].parse().unwrap();
+            let mem = vec![Region::new(if ver >= 3 { 0 } else { TEXT }, &[7u8; 128], false), Region::new(STACK, &vec![0u8; 64 * 4096], true), Region::new(HEAP, &vec![0u8; 4096], true), Region::new(INPUT, &vec![0u8; 1024], true)];
+            let c = Case { ver, text, entry: f[2].parse().unwrap(), regs, cu: get("--cu").map_or(20000, |x| x.parse().unwrap()), mem };
+            let mut st = Stat { ok: 0, fail: 0, refused: 0, comp: [0; 7] };
+            let d = check(&c, None, &mut st);
+            let mut m = c.mem.clone();
+            let r = reference(&c, &mut m, false);
+            println!("{:<44} v{ver} interpreter {:?}: {}", f[0], r.map(|r| (r.out, r.r0, r.cu)), if d.is_empty() { "all same".into() } else { d.iter().map(|(e, d)| format!("{}: {d}", ENG[*e])).collect::<Vec<_>>().join(" | ") });
+        }
+        return;
+    }
+    let files = get("--real").map_or(vec![], |d| real::load(&d));
+    let whole = a.iter().any(|x| x == "--whole");
+    if let Some(w) = get("--words") { // account data as decimal words; --show a,b: which words to print
+        let words: Vec<u64> = w.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let show: Vec<usize> = get("--show").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+        for f in &files {
+            let c = real::one(f, &words);
+            let at = |m: &Mem| show.iter().map(|i| u64::from_le_bytes(m[3].data()[96 + i * 8..104 + i * 8].try_into().unwrap())).collect::<Vec<_>>();
+            let mut m = c.mem.clone();
+            let r = reference(&c, &mut m, false).unwrap();
+            println!("v{} {:<18} {:?} r0 {} cu left {} result {:?}", c.ver, "interpreter", r.out, r.r0, r.cu, at(&m));
+            for e in 0..7 {
+                let mut m = c.mem.clone();
+                if e >= 5 && c.ver == 0 { m[1] = Region::new(STACK, &vec![0u8; 64 * 8192], true); }
+                let r = if e < 5 { let p = compile_b(&c, matches!(e, 1 | 3 | 4), e == 4).unwrap(); run_b(&c, &p, &mut m, matches!(e, 2 | 3)) } else { let p = compile_c(&c, e == 5).unwrap(); run_c(&c, &p, &mut m) };
+                println!("v{} {:<18} {:?} r0 {} cu left {} result {:?}", c.ver, ENG[e], r.out, r.r0, r.cu, at(&m));
+            }
+        }
+        return;
+    }
+    if let Some(k) = get("--each") {
+        let (mut runs, mut ok, mut bad) = (0u64, 0u64, std::collections::BTreeMap::<(String, usize, String), (u64, String)>::new());
+        let show = std::env::var_os("SHOW").is_some();
+        real::each(&files, k.parse().unwrap(), |name, at, c| {
+            let name = name.rsplit('/').next().unwrap().to_string();
+            if show { eprintln!("FN {name} {at}"); }
+            let mut st = Stat { ok: 0, fail: 0, refused: 0, comp: [0; 7] };
+            let d = check(c, only, &mut st);
+            runs += 1; ok += st.ok;
+            for (e, d) in d { let k = d.chars().filter(|c| !c.is_ascii_digit()).take(20).collect::<String>(); bad.entry((name.clone(), at, format!("{} {k}", ENG[e]))).or_insert((0, d)).0 += 1; }
+        });
+        for ((n, at, e), (k, d)) in &bad { println!("DIFF {n} fn {at} {e} x{k}: {d}"); }
+        println!("EACH runs {runs} ok {ok} differing {}", bad.len());
+        return;
+    }
+    let mut none = 0u64;
     let max: usize = get("--max").map_or(40, |x| x.parse().unwrap());
     std::panic::set_hook(Box::new(|_| {}));
     let mut st = Stat { ok: 0, fail: 0, refused: 0, comp: [0; 7] };
@@ -172,7 +248,7 @@ fn main() {
         use std::io::Seek;
         lastf.seek(std::io::SeekFrom::Start(0)).unwrap();
         write!(lastf, "{seed:<20}").unwrap();
-        let (c, _) = gen::case(seed, ver);
+        let c = if files.is_empty() { gen::case(seed, ver).0 } else { match if whole { real::whole(seed, &files) } else { real::case(seed, &files) } { Some(c) => c, None => { none += 1; continue } } };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let mut s2 = Stat { ok: 0, fail: 0, refused: 0, comp: [0; 7] }; let v = check(&c, only, &mut s2); (v, s2) }));
         let all = match r {
             Ok((v, s2)) => { st.ok += s2.ok; st.fail += s2.fail; st.refused += s2.refused; for i in 0..7 { st.comp[i] += s2.comp[i] } v }
@@ -184,7 +260,7 @@ fn main() {
         *k += 1;
         if *k <= 3 && seen.len() <= max {
             let e = all[0].0;
-            writeln!(f, "{}", report(seed, &c, &all)).unwrap();
+            if whole { writeln!(f, "{} seed {seed} cu {} input ends {:02x?}\n{}", real::name(seed, &files), c.cu, { let d = c.mem[3].data(); let e = d.len() - 32; d[e.saturating_sub(48)..e].to_vec() }, both(&c, all[0].0)).unwrap(); for (e, d) in &all { writeln!(f, "  {}: {d}", ENG[*e]).unwrap(); } } else { writeln!(f, "{}", report(seed, &c, &all)).unwrap(); }
             if !all[0].1.starts_with("panic") && a.iter().any(|x| x == "--shrink") {
                 let m = shrink(&c, e);
                 let mut s3 = Stat { ok: 0, fail: 0, refused: 0, comp: [0; 7] };
@@ -193,6 +269,6 @@ fn main() {
             }
         }
     }
-    writeln!(f, "TOTAL from {from} n {n}: ok {} fail {} refused {} compile-refusals {:?} in {:?}", st.ok, st.fail, st.refused, st.comp, t0.elapsed()).unwrap();
+    writeln!(f, "TOTAL from {from} n {n}: ok {} fail {} refused {} compile-refusals {:?} none {none} in {:?}", st.ok, st.fail, st.refused, st.comp, t0.elapsed()).unwrap();
     for (k, v) in &seen { writeln!(f, "KIND {v:6} {k}").unwrap(); }
 }

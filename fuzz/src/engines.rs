@@ -29,12 +29,13 @@ pub struct Region {
     buf: Vec<u8>,
     len: usize,
     pub w: bool,
+    pub gap: bool, // frames of 4096 with holes of 4096 between them
 }
 impl Region {
     pub fn new(va: u64, data: &[u8], w: bool) -> Self {
         let mut buf = vec![0xC7u8; data.len() + 2 * CANARY];
         buf[CANARY..CANARY + data.len()].copy_from_slice(data);
-        Self { va, buf, len: data.len(), w }
+        Self { va, buf, len: data.len(), w, gap: false }
     }
     pub fn data(&self) -> &[u8] { &self.buf[CANARY..CANARY + self.len] }
     pub fn ptr(&mut self) -> *mut u8 { unsafe { self.buf.as_mut_ptr().add(CANARY) } }
@@ -67,10 +68,22 @@ pub struct Case {
     pub mem: Mem,
 }
 
-pub const SYS: [&[u8]; 3] = [b"s_mix", b"s_put", b"s_cost"];
-pub fn sys_hash(i: usize) -> u32 { ebpf::hash_symbol_name(SYS[i]) }
+pub const NSYS: usize = 44;
+pub const SYS: [&[u8]; NSYS] = [b"s_mix", b"s_put", b"s_cost", b"sol_memcpy_", b"sol_memmove_", b"sol_memset_", b"sol_memcmp_", b"abort", b"sol_panic_", b"sol_log_", b"sol_log_64_", b"sol_log_pubkey", b"sol_log_compute_units_", b"sol_log_data", b"sol_sha256", b"sol_keccak256", b"sol_blake3", b"sol_secp256k1_recover", b"sol_create_program_address", b"sol_try_find_program_address", b"sol_get_clock_sysvar", b"sol_get_rent_sysvar", b"sol_get_epoch_schedule_sysvar", b"sol_get_last_restart_slot", b"sol_get_sysvar", b"sol_get_epoch_stake", b"sol_invoke_signed_c", b"sol_invoke_signed_rust", b"sol_set_return_data", b"sol_get_return_data", b"sol_get_stack_height", b"sol_get_processed_sibling_instruction", b"sol_alloc_free_", b"sol_curve_validate_point", b"sol_curve_group_op", b"sol_curve_multiscalar_mul", b"sol_curve_pairing_map", b"sol_alt_bn128_group_op", b"sol_alt_bn128_compression", b"sol_poseidon", b"sol_big_mod_exp", b"sol_remaining_compute_units", b"sol_get_fees_sysvar", b"sol_get_epoch_rewards_sysvar"];
+static HASHES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+fn hashes() -> &'static Vec<u32> { HASHES.get_or_init(|| SYS.iter().map(|n| ebpf::hash_symbol_name(n)).collect()) }
+pub fn sys_hash(i: usize) -> u32 { hashes()[i] }
+fn is_sys_hash(h: u32) -> bool { hashes().contains(&h) }
+fn sys_index(h: u64) -> Option<usize> { hashes().iter().position(|&x| x as u64 == h) }
 
 fn find(mem: &mut Mem, va: u64, n: u64, w: bool) -> Option<*mut u8> {
+    for r in mem.iter_mut() {
+        if r.gap && va >= r.va && va - r.va < 2 * r.len as u64 {
+            let o = va - r.va;
+            if o & 4096 != 0 || (o & 4095) + n > 4096 { return None; }
+            return Some(unsafe { r.ptr().add(((o >> 13 << 12) | (o & 4095)) as usize) });
+        }
+    }
     for r in mem.iter_mut() {
         if va >= r.va && va - r.va < (r.len as u64).max(1) && (r.len as u64) - (va - r.va) >= n && (!w || r.w) {
             return Some(unsafe { r.ptr().add((va - r.va) as usize) });
@@ -94,7 +107,25 @@ fn syscall(i: usize, a: [u64; 5], cu: &mut u64, mem: &mut Mem, log: &mut Vec<[u6
             unsafe { (p as *mut [u64; 2]).write_unaligned([h, !h]) };
             Ok(0)
         }
-        _ => { take(cu, a[0] & 0xff)?; Ok(*cu) }
+        2 => { take(cu, a[0] & 0xff)?; Ok(*cu) }
+        // memcpy, memmove, memset, memcmp as on chain, apart from the price
+        3..=6 => {
+            take(cu, 10)?;
+            let n = a[2];
+            if n == 0 { return Ok(0); }
+            let p = find(mem, a[0], n, i != 6).ok_or(())?;
+            if i == 5 { unsafe { std::ptr::write_bytes(p, a[1] as u8, n as usize) }; return Ok(0); }
+            let q = find(mem, a[1], n, false).ok_or(())?;
+            if i == 6 {
+                let (x, y) = unsafe { (std::slice::from_raw_parts(p, n as usize), std::slice::from_raw_parts(q, n as usize)) };
+                let v = x.iter().zip(y).find(|(x, y)| x != y).map_or(0, |(x, y)| *x as i32 - *y as i32);
+                let r = find(mem, a[3], 4, true).ok_or(())?;
+                unsafe { (r as *mut i32).write_unaligned(v) };
+            } else { unsafe { std::ptr::copy(q, p, n as usize) } }
+            Ok(0)
+        }
+        7 | 8 => Err(()),
+        _ => { take(cu, 100)?; Ok(if a[1] & 7 == 7 { 1 } else { 0 }) }
     }
 }
 
@@ -115,7 +146,7 @@ macro_rules! sysfn { ($n:ident, $i:expr) => {
         }
     );
 } }
-sysfn!(S0, 0); sysfn!(S1, 1); sysfn!(S2, 2);
+sysfn!(S0, 0); sysfn!(S1, 1); sysfn!(S2, 2); sysfn!(S3, 3); sysfn!(S4, 4); sysfn!(S5, 5); sysfn!(S6, 6); sysfn!(S7, 7); sysfn!(S8, 8); sysfn!(S9, 9); sysfn!(S10, 10); sysfn!(S11, 11); sysfn!(S12, 12); sysfn!(S13, 13); sysfn!(S14, 14); sysfn!(S15, 15); sysfn!(S16, 16); sysfn!(S17, 17); sysfn!(S18, 18); sysfn!(S19, 19); sysfn!(S20, 20); sysfn!(S21, 21); sysfn!(S22, 22); sysfn!(S23, 23); sysfn!(S24, 24); sysfn!(S25, 25); sysfn!(S26, 26); sysfn!(S27, 27); sysfn!(S28, 28); sysfn!(S29, 29); sysfn!(S30, 30); sysfn!(S31, 31); sysfn!(S32, 32); sysfn!(S33, 33); sysfn!(S34, 34); sysfn!(S35, 35); sysfn!(S36, 36); sysfn!(S37, 37); sysfn!(S38, 38); sysfn!(S39, 39); sysfn!(S40, 40); sysfn!(S41, 41); sysfn!(S42, 42); sysfn!(S43, 43);
 
 pub fn version(v: u8) -> (SBPFVersion, lsb::Version) {
     match v {
@@ -156,9 +187,50 @@ pub fn reference(c: &Case, mem: &mut Mem, gaps: bool) -> Result<Res, String> {
         ..Config::default()
     };
     let mut l = BuiltinProgram::new_loader(cfg.clone());
-    l.register_definition::<S0>("s_mix").unwrap();
-    l.register_definition::<S1>("s_put").unwrap();
-    l.register_definition::<S2>("s_cost").unwrap();
+    l.register_definition::<S0>(std::str::from_utf8(SYS[0]).unwrap()).unwrap();
+    l.register_definition::<S1>(std::str::from_utf8(SYS[1]).unwrap()).unwrap();
+    l.register_definition::<S2>(std::str::from_utf8(SYS[2]).unwrap()).unwrap();
+    l.register_definition::<S3>(std::str::from_utf8(SYS[3]).unwrap()).unwrap();
+    l.register_definition::<S4>(std::str::from_utf8(SYS[4]).unwrap()).unwrap();
+    l.register_definition::<S5>(std::str::from_utf8(SYS[5]).unwrap()).unwrap();
+    l.register_definition::<S6>(std::str::from_utf8(SYS[6]).unwrap()).unwrap();
+    l.register_definition::<S7>(std::str::from_utf8(SYS[7]).unwrap()).unwrap();
+    l.register_definition::<S8>(std::str::from_utf8(SYS[8]).unwrap()).unwrap();
+    l.register_definition::<S9>(std::str::from_utf8(SYS[9]).unwrap()).unwrap();
+    l.register_definition::<S10>(std::str::from_utf8(SYS[10]).unwrap()).unwrap();
+    l.register_definition::<S11>(std::str::from_utf8(SYS[11]).unwrap()).unwrap();
+    l.register_definition::<S12>(std::str::from_utf8(SYS[12]).unwrap()).unwrap();
+    l.register_definition::<S13>(std::str::from_utf8(SYS[13]).unwrap()).unwrap();
+    l.register_definition::<S14>(std::str::from_utf8(SYS[14]).unwrap()).unwrap();
+    l.register_definition::<S15>(std::str::from_utf8(SYS[15]).unwrap()).unwrap();
+    l.register_definition::<S16>(std::str::from_utf8(SYS[16]).unwrap()).unwrap();
+    l.register_definition::<S17>(std::str::from_utf8(SYS[17]).unwrap()).unwrap();
+    l.register_definition::<S18>(std::str::from_utf8(SYS[18]).unwrap()).unwrap();
+    l.register_definition::<S19>(std::str::from_utf8(SYS[19]).unwrap()).unwrap();
+    l.register_definition::<S20>(std::str::from_utf8(SYS[20]).unwrap()).unwrap();
+    l.register_definition::<S21>(std::str::from_utf8(SYS[21]).unwrap()).unwrap();
+    l.register_definition::<S22>(std::str::from_utf8(SYS[22]).unwrap()).unwrap();
+    l.register_definition::<S23>(std::str::from_utf8(SYS[23]).unwrap()).unwrap();
+    l.register_definition::<S24>(std::str::from_utf8(SYS[24]).unwrap()).unwrap();
+    l.register_definition::<S25>(std::str::from_utf8(SYS[25]).unwrap()).unwrap();
+    l.register_definition::<S26>(std::str::from_utf8(SYS[26]).unwrap()).unwrap();
+    l.register_definition::<S27>(std::str::from_utf8(SYS[27]).unwrap()).unwrap();
+    l.register_definition::<S28>(std::str::from_utf8(SYS[28]).unwrap()).unwrap();
+    l.register_definition::<S29>(std::str::from_utf8(SYS[29]).unwrap()).unwrap();
+    l.register_definition::<S30>(std::str::from_utf8(SYS[30]).unwrap()).unwrap();
+    l.register_definition::<S31>(std::str::from_utf8(SYS[31]).unwrap()).unwrap();
+    l.register_definition::<S32>(std::str::from_utf8(SYS[32]).unwrap()).unwrap();
+    l.register_definition::<S33>(std::str::from_utf8(SYS[33]).unwrap()).unwrap();
+    l.register_definition::<S34>(std::str::from_utf8(SYS[34]).unwrap()).unwrap();
+    l.register_definition::<S35>(std::str::from_utf8(SYS[35]).unwrap()).unwrap();
+    l.register_definition::<S36>(std::str::from_utf8(SYS[36]).unwrap()).unwrap();
+    l.register_definition::<S37>(std::str::from_utf8(SYS[37]).unwrap()).unwrap();
+    l.register_definition::<S38>(std::str::from_utf8(SYS[38]).unwrap()).unwrap();
+    l.register_definition::<S39>(std::str::from_utf8(SYS[39]).unwrap()).unwrap();
+    l.register_definition::<S40>(std::str::from_utf8(SYS[40]).unwrap()).unwrap();
+    l.register_definition::<S41>(std::str::from_utf8(SYS[41]).unwrap()).unwrap();
+    l.register_definition::<S42>(std::str::from_utf8(SYS[42]).unwrap()).unwrap();
+    l.register_definition::<S43>(std::str::from_utf8(SYS[43]).unwrap()).unwrap();
     let l = Arc::new(l);
     let (text, fns) = hashed(c);
     let mut reg = FunctionRegistry::<usize>::default();
@@ -169,6 +241,7 @@ pub fn reference(c: &Case, mem: &mut Mem, gaps: bool) -> Result<Res, String> {
     let exe = Executable::<RefCtx>::new_from_text_bytes(&text, l.clone(), sv, reg).map_err(|e| e.to_string())?;
     exe.verify::<RequisiteVerifier>().map_err(|e| e.to_string())?;
     let gap = gaps && sv.stack_frame_gaps();
+    mem[1].gap = gap;
     let regs: Vec<MemoryRegion> = mem.iter_mut().map(|r| {
         let s = std::ptr::slice_from_raw_parts_mut(r.ptr(), r.len);
         if r.va == STACK && gap { MemoryRegion::new_gapped(s, r.va, 4096) }
@@ -210,7 +283,7 @@ unsafe extern "C" fn tramp_b(p: u64) -> u32 {
     let mem = &mut *side.mem;
     match ctx.cb_kind {
         0 => {
-            let Some(i) = (0..3).find(|&i| sys_hash(i) as u64 == ctx.syscall_or_op) else {
+            let Some(i) = sys_index(ctx.syscall_or_op) else {
                 ctx.exit_code = SbpfExitCode::UnsupportedInstruction as u32;
                 return 1;
             };
@@ -256,7 +329,7 @@ unsafe extern "C" fn tramp_b(p: u64) -> u32 {
 pub fn compile_b(c: &Case, lazy: bool, tagged: bool) -> Result<(SbpfCompiledProgram, Vec<u8>, Vec<(u32, usize)>), String> {
     let (_, lv) = version(c.ver);
     let cfg = SbpfCompileConfig { version: lv, text_vaddr: TEXT, max_call_depth: 64, stack_frame_size: 4096, validate_on_compile: false };
-    let is_sys = |h: u32| (0..3).any(|i| sys_hash(i) == h);
+    let is_sys = |h: u32| is_sys_hash(h);
     if tagged {
         return SbpfCompiledProgram::compile_borrowed_tagged_calls(cfg, &c.text, c.entry, lazy, &is_sys)
             .map(|p| (p, c.text.clone(), vec![])).map_err(|e| format!("{e:?}"));
@@ -270,7 +343,7 @@ pub fn compile_b(c: &Case, lazy: bool, tagged: bool) -> Result<(SbpfCompiledProg
 /// `cow`: a page that was only read is not writable until the first store asks for it.
 pub fn run_b(c: &Case, prog: &(SbpfCompiledProgram, Vec<u8>, Vec<(u32, usize)>), mem: &mut Mem, cow: bool) -> Res {
     let (p, text, fns) = prog;
-    let is_sys = |h: u32| (0..3).any(|i| sys_hash(i) == h);
+    let is_sys = |h: u32| is_sys_hash(h);
     let li = |h: u32| fns.iter().find(|f| f.0 == h).map(|f| f.1);
     let mut regs = [0u64; 11];
     regs[..10].copy_from_slice(&c.regs);
@@ -311,7 +384,7 @@ pub fn run_b(c: &Case, prog: &(SbpfCompiledProgram, Vec<u8>, Vec<(u32, usize)>),
 unsafe extern "C" fn tramp_c(p: u64) -> u32 {
     let ctx = &mut *(p as *mut JitContext);
     let side = &mut *(ctx.user_data as *mut Side);
-    let Some(i) = (0..3).find(|&i| sys_hash(i) as u64 == ctx.syscall_hash) else {
+    let Some(i) = sys_index(ctx.syscall_hash) else {
         ctx.exit_code = ExitCode::SyscallAbort as u32;
         return 1;
     };

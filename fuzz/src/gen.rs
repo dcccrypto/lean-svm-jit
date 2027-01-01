@@ -490,6 +490,13 @@ pub fn case(seed: u64, force_ver: Option<u8>) -> (Case, Shape) {
             }
         }
     }
+    let mut pc = 0;
+    while pc < text.len() / 8 {
+        let b = &mut text[pc * 8..];
+        if b[0] == 0x85 { let own = (0..3).any(|i| b[4..8] == sys_hash(i).to_le_bytes()); b[1] = if own { 0 } else { 0x10 }; }
+        if b[0] == 0x18 && v != 2 && b.len() > 8 { b[9] = 0; b[10] = 0; b[11] = 0; pc += 1; }
+        pc += 1;
+    }
     let cu = match g.r.n(10) { 0 | 1 => 1 + g.r.n(60) as u64, 2 => 1 + g.r.n(400) as u64, _ => 20_000 };
     (Case { ver: v, text, entry, regs, cu, mem }, Shape { split, soft })
 }

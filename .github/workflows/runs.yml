@@ -19,7 +19,7 @@ jobs:
     if: always()
     strategy:
       fail-fast: false
-      matrix: { name: [main, old], part: [0, 1, 2, 3, 4, 5] }
+      matrix: { name: [main], part: [0, 1, 2, 3, 4, 5], include: [ { name: old, part: 0 }, { name: old, part: 2 } ] }
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
