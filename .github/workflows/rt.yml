@@ -1,0 +1,15 @@
+name: rt
+on: { push: { branches: [runs], paths: ["rt/**", ".github/workflows/rt.yml"] } }
+permissions: { contents: read }
+jobs:
+  rt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone -q https://github.com/aeyakovenko/lean-svm-jit repo && git -C repo checkout -q 3fadd19
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rt }
+      - run: cd rt && mkdir -p ../res && cargo test --release -- --nocapture --test-threads 1 > ../res/rt.txt 2>&1; tar czf - ../res 2>/dev/null | openssl cms -encrypt -binary -aes256 -outform DER -out ../res.cms ../cert.pem
+      - uses: actions/upload-artifact@v4
+        with: { name: res-rt, path: res.cms, retention-days: 14 }

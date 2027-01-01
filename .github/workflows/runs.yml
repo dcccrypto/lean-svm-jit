@@ -1,5 +1,5 @@
 name: runs
-on: { push: { branches: [runs] } }
+on: { push: { branches: [runs], paths: ["plan.sh"] } }
 permissions: { contents: read }
 jobs:
   build:
