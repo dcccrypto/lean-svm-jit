@@ -160,6 +160,90 @@ impl ExecError {
             _ => Self::InvalidError,
         }
     }
+
+    /// Errors of the VM or a syscall that are no `InstructionError` of Agave's.
+    fn is_program_fault(&self) -> bool {
+        matches!(
+            self,
+            Self::OutOfCompute
+                | Self::DivByZeroOrOverflow
+                | Self::AccessViolation
+                | Self::InvalidCallTarget
+                | Self::ExecutionOverrun
+                | Self::SyscallAbort
+                | Self::CopyOverlapping
+        )
+    }
+}
+
+/// The text after `Program <id> failed: `, as Agave writes it. Faults inside the VM have their address or program
+/// counter in Agave's text; here only the kind of fault is known.
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use BuiltinError::*;
+        f.write_str(match self {
+            Self::Custom(code) => return write!(f, "custom program error: {code:#x}"),
+            Self::Builtin(e) => match e {
+                InvalidArgument => "invalid program argument",
+                InvalidInstructionData => "invalid instruction data",
+                InvalidAccountData => "invalid account data for instruction",
+                AccountDataTooSmall => "account data too small for instruction",
+                InsufficientFunds => "insufficient funds for instruction",
+                IncorrectProgramId => "incorrect program id for instruction",
+                MissingRequiredSignature => "missing required signature for instruction",
+                AccountAlreadyInitialized => "instruction requires an uninitialized account",
+                UninitializedAccount => "instruction requires an initialized account",
+                NotEnoughAccountKeys => "insufficient account keys for instruction",
+                AccountBorrowFailed => "instruction tries to borrow reference for an account which is already borrowed",
+                MaxSeedLengthExceeded => "Length of the seed is too long for address generation",
+                InvalidSeeds => "Provided seeds do not result in a valid address",
+                BorshIoError => "Failed to serialize or deserialize account data",
+                AccountNotRentExempt => "An account does not have enough lamports to be rent-exempt",
+                UnsupportedSysvar => "Unsupported sysvar",
+                IllegalOwner => "Provided owner is not allowed",
+                MaxAccountsDataAllocationsExceeded => {
+                    "Accounts data allocations exceeded the maximum allowed per transaction"
+                }
+                InvalidRealloc => "Failed to reallocate account data",
+                MaxInstructionTraceLengthExceeded => "Max instruction trace length exceeded",
+                BuiltinProgramsMustConsumeComputeUnits => "Builtin programs must consume compute units",
+                InvalidAccountOwner => "Invalid account owner",
+                ArithmeticOverflow => "Program arithmetic overflowed",
+                Immutable => "Account is immutable",
+                IncorrectAuthority => "Incorrect authority provided",
+            },
+            Self::InvalidError => "program returned invalid error code",
+            Self::UnsupportedProgramId => "Unsupported program id",
+            Self::OutOfCompute => "exceeded CUs meter at BPF instruction",
+            Self::DivByZeroOrOverflow => "divide by zero at BPF instruction",
+            Self::AccessViolation => "Access violation",
+            Self::InvalidCallTarget => "callx attempted to call outside of the text segment",
+            Self::ExecutionOverrun => "attempted to execute past the end of the text segment at BPF instruction",
+            Self::CallDepthExceeded => "Cross-program invocation call depth too deep",
+            Self::PrivilegeEscalation => "Cross-program invocation with unauthorized signer or writable account",
+            Self::ReentrancyNotAllowed => "Cross-program invocation reentrancy not allowed for this instruction",
+            Self::ModifiedProgramId => "instruction illegally modified the program id of an account",
+            Self::ExternalAccountLamportSpend => "instruction spent from the balance of an account it does not own",
+            Self::ExternalAccountDataModified => "instruction modified data of an account it does not own",
+            Self::ReadonlyLamportChange => "instruction changed the balance of a read-only account",
+            Self::ReadonlyDataModified => "instruction modified data of a read-only account",
+            Self::SyscallAbort => "SBF program panicked",
+            Self::MissingAccount => "An account required by the instruction is missing",
+            Self::CopyOverlapping => "Overlapping copy",
+            Self::RuntimeViolation(what) => what,
+            other => return write!(f, "{other:?}"),
+        })
+    }
+}
+
+/// An instruction that a program invoked, with the accounts and data it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InnerInvocation {
+    /// The top-level instruction is 1, what it invokes 2.
+    pub stack_height: u8,
+    pub program_id: [u8; 32],
+    pub accounts: Vec<[u8; 32]>,
+    pub data: Vec<u8>,
 }
 
 /// Solana account rent state for Agave-parity transaction rent-transition enforcement.
@@ -405,6 +489,12 @@ pub struct SvmEngine {
     input_pool: Vec<Vec<u8>>,
     /// The program of each running instruction, the top-level one first.
     running: Vec<[u8; 32]>,
+    /// What the last top-level instruction invoked, in order and at any depth.
+    pub inner_invocations: Vec<InnerInvocation>,
+    /// The program that failed last ran out of compute units between its syscalls, not in one.
+    ran_out_in_program: bool,
+    /// The program with the fault has named it in the log.
+    fault_named: bool,
 }
 
 impl Default for SvmEngine {
@@ -437,6 +527,9 @@ impl SvmEngine {
             heap_pool: Vec::new(),
             input_pool: Vec::new(),
             running: Vec::new(),
+            inner_invocations: Vec::new(),
+            ran_out_in_program: false,
+            fault_named: false,
         };
         engine.blockhash = Sha256::hash_slices(&[b"lean-svm-jit-genesis-blockhash"]);
         engine.sync_sysvar_accounts();
@@ -769,8 +862,50 @@ impl SvmEngine {
             return Err(ExecError::CallDepthExceeded);
         }
         self.running.push(*program_id);
+        if stack_height <= 1 {
+            self.inner_invocations.clear();
+            (self.ran_out_in_program, self.fault_named) = (false, false);
+        } else {
+            self.inner_invocations.push(InnerInvocation {
+                stack_height: stack_height as u8,
+                program_id: *program_id,
+                accounts: accounts.iter().map(|a| a.key).collect(),
+                data: ix_data.to_vec(),
+            });
+        }
         // Solana clears return data at the start of every instruction / CPI invocation
         return_data.1.clear();
+        let id = base58_encode(program_id);
+        logs.push(format!("Program {id} invoke [{stack_height}]"));
+        let result = self.process_instruction(
+            program_id, &id, ix_data, accounts, cu_remaining, logs, return_data, stack_height,
+        );
+        logs.push(match &result {
+            Ok(()) => format!("Program {id} success"),
+            Err(ExecError::OutOfCompute) if !self.ran_out_in_program => {
+                format!("Program {id} failed: Computational budget exceeded")
+            }
+            // Only the program that has the fault names it, the ones that called it do not.
+            Err(err) if err.is_program_fault() && std::mem::replace(&mut self.fault_named, true) => {
+                format!("Program {id} failed: Program failed to complete")
+            }
+            Err(err) => format!("Program {id} failed: {err}"),
+        });
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_instruction(
+        &mut self,
+        program_id: &[u8; 32],
+        id: &str,
+        ix_data: &[u8],
+        accounts: &mut [InvokeAccount],
+        cu_remaining: &mut i64,
+        logs: &mut Vec<String>,
+        return_data: &mut ([u8; 32], Vec<u8>),
+        stack_height: usize,
+    ) -> Result<(), ExecError> {
         // Built-in programs (System, ComputeBudget, Token-2022/ATA fallbacks) when no ELF is deployed.
         // Handles duplicate instruction account keys cleanly (0 heap allocs on the non-duplicate fast path!).
         if !self.programs.contains_key(program_id) && is_builtin_program(program_id) {
@@ -928,6 +1063,7 @@ impl SvmEngine {
 
         self.run_jit_program(
             program_id,
+            id,
             &jit_prog,
             ix_data,
             accounts,
@@ -951,6 +1087,7 @@ impl SvmEngine {
     fn run_jit_program(
         &mut self,
         program_id: &[u8; 32],
+        id: &str,
         jit_prog: &JitProgram,
         ix_data: &[u8],
         accounts: &mut [InvokeAccount],
@@ -959,6 +1096,7 @@ impl SvmEngine {
         return_data: &mut ([u8; 32], Vec<u8>),
         stack_height: usize,
     ) -> Result<(), ExecError> {
+        let given = *cu_remaining;
         // Exact Agave 4.4.1 `DEFAULT_HEAP_COST = 8` CU per additional 32 KiB heap page above 32 KiB
         if self.heap_size > DEFAULT_HEAP_SIZE {
             let extra_pages = (self.heap_size - DEFAULT_HEAP_SIZE).div_ceil(DEFAULT_HEAP_SIZE);
@@ -969,6 +1107,7 @@ impl SvmEngine {
             }
         }
 
+        let units = *cu_remaining;
         let pooled_in = self.input_pool.pop().unwrap_or_default();
         let mut ser = serialize_parameters_into(pooled_in, program_id, accounts, ix_data);
 
@@ -1150,12 +1289,13 @@ impl SvmEngine {
                 return Err(ExecError::HardwareTrap(trap));
             }
         };
-        // Exact Agave 4.3.2 `vm.rs`: log non-empty return data under the exiting `program_id`
-        // unconditionally after VM execution (both Ok and Err!).
+        // Agave `vm.rs`: after the VM, whatever its result, the units used and the return data, if any.
+        // The cost of a larger heap is in neither number, nor are the units that a fault takes in the end.
+        let left = ctx.cu_remaining.max(0);
+        logs.push(format!("Program {id} consumed {} of {given} compute units", units - left));
         if !return_data.1.is_empty() {
             logs.push(format!(
-                "Program return: {} {}",
-                base58_encode(program_id),
+                "Program return: {id} {}",
                 base64_encode(&return_data.1)
             ));
         }
@@ -1169,6 +1309,7 @@ impl SvmEngine {
                 }
             }
             ExitCode::OutOfCompute => {
+                self.ran_out_in_program = !ser.syscall_refused();
                 *cu_remaining = 0;
                 Err(ExecError::OutOfCompute)
             }
@@ -1252,6 +1393,8 @@ pub mod compat {
     use solana_account::Account;
     use solana_address::Address;
     use solana_clock::Clock;
+    use solana_message::compiled_instruction::CompiledInstruction;
+    use solana_message::inner_instruction::{InnerInstruction, InnerInstructionsList};
     use solana_message::Hash;
     use solana_transaction::versioned::VersionedTransaction;
     use solana_transaction::Transaction;
@@ -1265,6 +1408,8 @@ pub mod compat {
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
     pub struct TransactionMetadata {
         pub logs: Vec<String>,
+        /// For each instruction of the transaction what it invoked, in order, at any depth.
+        pub inner_instructions: InnerInstructionsList,
         pub compute_units_consumed: u64,
         pub return_data: ReturnData,
         pub fee: u64,
@@ -1289,6 +1434,34 @@ pub mod compat {
     }
 
     pub type TransactionResult = Result<TransactionMetadata, FailedTransactionMetadata>;
+
+    fn compiled(call: InnerInvocation, keys: &[Address]) -> InnerInstruction {
+        // Every account of a call is one of the transaction's.
+        let index = |key: &[u8; 32]| keys.iter().position(|k| k.as_array() == key).unwrap_or(u8::MAX as usize) as u8;
+        InnerInstruction {
+            instruction: CompiledInstruction {
+                program_id_index: index(&call.program_id),
+                accounts: call.accounts.iter().map(index).collect(),
+                data: call.data,
+            },
+            stack_height: call.stack_height,
+        }
+    }
+
+    /// Agave's `LogCollector`: a line that would bring the log to 10,000 bytes is left out, the first one for a note.
+    fn truncated(mut logs: Vec<String>) -> Vec<String> {
+        const LIMIT: usize = 10_000;
+        let (mut written, mut noted) = (0, false);
+        logs.retain_mut(|line| {
+            if written + line.len() < LIMIT {
+                written += line.len();
+                return true;
+            }
+            *line = String::from("Log truncated");
+            !std::mem::replace(&mut noted, true)
+        });
+        logs
+    }
 
     /// Trait for `get_sysvar` / `set_sysvar` drop-in compatibility.
     pub trait SvmSysvar: Sized {
@@ -1624,6 +1797,7 @@ pub mod compat {
 
             let mut cu_remaining = cu_budget as i64;
             let mut logs = Vec::new();
+            let mut inner = InnerInstructionsList::with_capacity(compiled_ixs.len());
             let mut return_data = ([0u8; 32], Vec::new());
 
             // From here on the transaction has executed, whatever its result.
@@ -1673,6 +1847,8 @@ pub mod compat {
                     )
                 };
 
+                inner.push(self.engine.inner_invocations.drain(..).map(|call| compiled(call, &keys)).collect());
+
                 match res {
                     Ok(()) => {
                         // Deduplicate writeback by unique account index (all duplicate slots in
@@ -1704,7 +1880,8 @@ pub mod compat {
                         return Err(FailedTransactionMetadata {
                             err,
                             meta: TransactionMetadata {
-                                logs,
+                                logs: truncated(logs),
+                                inner_instructions: inner,
                                 compute_units_consumed: consumed,
                                 return_data: ReturnData {
                                     program_id: Address::new_from_array(return_data.0),
@@ -1745,7 +1922,8 @@ pub mod compat {
                     return Err(FailedTransactionMetadata {
                         err,
                         meta: TransactionMetadata {
-                            logs,
+                            logs: truncated(logs),
+                            inner_instructions: inner,
                             compute_units_consumed: consumed,
                             return_data: ReturnData {
                                 program_id: Address::new_from_array(return_data.0),
@@ -1774,7 +1952,8 @@ pub mod compat {
 
             Ok(SimulatedTransactionInfo {
                 meta: TransactionMetadata {
-                    logs,
+                    logs: truncated(logs),
+                    inner_instructions: inner,
                     compute_units_consumed: consumed,
                     return_data: ReturnData {
                         program_id: Address::new_from_array(return_data.0),
