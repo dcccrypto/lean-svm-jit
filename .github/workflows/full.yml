@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [draft/call-targets-2, draft/faster-calls-4, draft/everything-5]
+        ref: [draft/everything-5, draft/runtime-logs-2]
     steps:
       - uses: actions/checkout@v4
         with: { ref: "${{ matrix.ref == '3fadd19' && 'draft/recorded-exchange' || matrix.ref }}" }
