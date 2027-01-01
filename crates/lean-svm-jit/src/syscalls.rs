@@ -305,28 +305,34 @@ fn consume_cu(ctx: &mut JitContext, cost: u64) -> bool {
 /// Zero-dependency Base58 encoder (Bitcoin/Solana alphabet) for `sol_log_pubkey` and `Program return:`.
 pub(crate) fn base58_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    const FIVE_DIGITS: u64 = 58u64.pow(5);
     let zeros = input.iter().take_while(|&&b| b == 0).count();
-    let mut digits: Vec<u8> = Vec::with_capacity((input.len() - zeros) * 138 / 100 + 1);
-    for &byte in &input[zeros..] {
-        let mut carry = byte as u32;
-        for d in digits.iter_mut() {
-            carry += (*d as u32) << 8;
-            *d = (carry % 58) as u8;
-            carry /= 58;
+    // Four bytes in and five digits out at a time, the lowest digits first.
+    let mut limbs: Vec<u64> = Vec::with_capacity(input.len().div_ceil(3));
+    for chunk in input[zeros..].chunks(4) {
+        let mut carry = chunk.iter().fold(0, |n, &b| n << 8 | b as u64);
+        for limb in limbs.iter_mut() {
+            carry += *limb << (8 * chunk.len());
+            *limb = carry % FIVE_DIGITS;
+            carry /= FIVE_DIGITS;
         }
         while carry > 0 {
-            digits.push((carry % 58) as u8);
-            carry /= 58;
+            limbs.push(carry % FIVE_DIGITS);
+            carry /= FIVE_DIGITS;
         }
     }
-    let mut out = String::with_capacity(zeros + digits.len());
-    for _ in 0..zeros {
-        out.push('1');
+    let mut digits: Vec<u8> = Vec::with_capacity(zeros + limbs.len() * 5);
+    for mut limb in limbs {
+        for _ in 0..5 {
+            digits.push(ALPHABET[(limb % 58) as usize]);
+            limb /= 58;
+        }
     }
-    for &d in digits.iter().rev() {
-        out.push(ALPHABET[d as usize] as char);
+    while digits.last() == Some(&b'1') {
+        digits.pop();
     }
-    out
+    digits.resize(digits.len() + zeros, b'1');
+    digits.iter().rev().map(|&d| d as char).collect()
 }
 
 /// Zero-dependency standard Base64 encoder (RFC 4648 with `=` padding) for `Program data:` / `Program return:`.
@@ -1653,12 +1659,21 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
             let (signer, writable) = held.fold((false, false), |(s, w), a| {
                 (s || a.is_signer, w || a.is_writable)
             });
-            if (req_writable && !writable) || (req_signer && !signer && !pda_signers.contains(&pk)) {
+            let escalated = if req_writable && !writable {
+                Some("writable")
+            } else if req_signer && !signer && !pda_signers.contains(&pk) {
+                Some("signer")
+            } else {
+                None
+            };
+            if let Some(privilege) = escalated {
+                state.logs.push(format!("{}'s {privilege} privilege escalated", base58_encode(&pk)));
                 refusal = Some(SYSCALL_ERR_PRIVILEGE);
                 break;
             }
         }
         if refusal.is_none() && !state.caller_accounts.iter().any(|a| a.key == callee_pid) {
+            state.logs.push(format!("Unknown program {}", base58_encode(&callee_pid)));
             refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
         }
         let mut synced: Vec<[u8; 32]> = Vec::with_capacity(cpi_metas.len());
@@ -1670,6 +1685,7 @@ unsafe fn run_syscall(ctx: &mut JitContext, state: &mut SyscallState<'_>) -> u32
                     continue;
                 }
                 if !info_keys.contains(&pk) {
+                    state.logs.push(format!("Instruction references an unknown account {}", base58_encode(&pk)));
                     refusal = Some(SYSCALL_ERR_MISSING_ACCOUNT);
                     break;
                 }
