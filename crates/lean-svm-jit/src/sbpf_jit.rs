@@ -1235,6 +1235,23 @@ struct ColdRceEntry {
 const COLD_LOCAL_TAG: u32 = 0x8000_0000;
 const COLD_LOCAL_MASK: u32 = 0x7FFF_FFFF;
 
+/// How `find_rce_window` counted one memory access of the window: through which base and at which
+/// offset from it, or at which place of the stack frame. The window is emitted from this record, so
+/// the scan and the code agree on every access, whatever shortcut the code took in between.
+#[derive(Debug, Clone, Copy)]
+struct RceRoute {
+    pc: usize,
+    base_reg: u8,
+    alias0: i32,
+    alias1: i32,
+    stack_off: i32,
+}
+
+#[inline(always)]
+fn rce_route_at(routes: &[RceRoute], pc: usize) -> Option<&RceRoute> {
+    routes.binary_search_by_key(&pc, |r| r.pc).ok().map(|i| &routes[i])
+}
+
 struct FastEmitter {
     hot: Vec<u8>,
     cold: Vec<u8>,
@@ -1328,6 +1345,7 @@ struct FastEmitter {
     /// Index 10 is used in sBPF v2/v3 (`!use_host_r10`) for coalesced `[r10 + off]` stack RCE windows!
     rce_alias0: [i32; 11],
     rce_alias1: [i32; 11],
+    rce_routes: Vec<RceRoute>,
     /// Per-block lightweight value-numbering (`vn_reg[r] = (vid, delta)`, `vn_sum[r] = (va, vb, delta)`)
     /// so `find_rce_window` coalesces `r4 = r9 + r2; ldxb [r4]; r2 = r9 + (r2+1); ldxb [r2]` into 1 RCE!
     vn_next: u16,
@@ -1598,6 +1616,7 @@ impl FastEmitter {
             rce_has_bypass: false,
             rce_alias0: [STACK_OFF_UNKNOWN; 11],
             rce_alias1: [STACK_OFF_UNKNOWN; 11],
+            rce_routes: Vec::new(),
             vn_next: 10,
             vn_reg: [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0)],
             vn_sum: [(VN_NONE, VN_NONE, 0); 10],
@@ -1729,6 +1748,7 @@ impl FastEmitter {
             rce_has_bypass: false,
             rce_alias0: [STACK_OFF_UNKNOWN; 11],
             rce_alias1: [STACK_OFF_UNKNOWN; 11],
+            rce_routes: Vec::new(),
             vn_next: 10,
             vn_reg: [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0)],
             vn_sum: [(VN_NONE, VN_NONE, 0); 10],
@@ -1860,6 +1880,7 @@ impl FastEmitter {
             rce_has_bypass: false,
             rce_alias0: [STACK_OFF_UNKNOWN; 11],
             rce_alias1: [STACK_OFF_UNKNOWN; 11],
+            rce_routes: Vec::new(),
             vn_next: 10,
             vn_reg: [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0)],
             vn_sum: [(VN_NONE, VN_NONE, 0); 10],
@@ -13204,10 +13225,13 @@ fn is_dead_rce_addr_def(
                 && (mo as i32) >= -frame_sz
                 && (mo as i32).checked_add(w.bytes() as i32).is_some_and(|en| en <= 0);
             let safe_rce = in_rce
-                && (br == d
-                    || br == e.rce_base_reg
-                    || br == e.rce_base_reg2
-                    || !e.rce_has_bypass);
+                && if br == d {
+                    rce_route_at(&e.rce_routes, p).is_some_and(|r| {
+                        r.alias0 != STACK_OFF_UNKNOWN || r.alias1 != STACK_OFF_UNKNOWN
+                    })
+                } else {
+                    br == e.rce_base_reg || br == e.rce_base_reg2 || !e.rce_has_bypass
+                };
             if !safe_r10 && !safe_rce {
                 return false;
             }
@@ -14296,7 +14320,9 @@ fn find_rce_window(
     max_remaining: usize,
     lookup_internal: &dyn Fn(u32) -> Option<usize>,
     e: &FastEmitter,
+    routes: &mut Vec<RceRoute>,
 ) -> Option<RceWindow> {
+    routes.clear();
     if max_remaining < 2 || start_pc + 2 > end_limit {
         return None;
     }
@@ -14549,6 +14575,7 @@ fn find_rce_window(
                 None
             };
             if let Some(tot) = static_stack_tot {
+                routes.push(RceRoute { pc: p, base_reg: br, alias0: STACK_OFF_UNKNOWN, alias1: STACK_OFF_UNKNOWN, stack_off: stack_off[br as usize] });
                 // Static stack `stimm` uses 1-insn `[rcx+disp] = imm` (0 `Rax`/`Rdx` clobber!).
                 if is_st {
                     let end = tot + (w.bytes() as i32);
@@ -14659,6 +14686,7 @@ fn find_rce_window(
                 break;
             }
             if (br as usize) < 11 && alias0[br as usize] != STACK_OFF_UNKNOWN {
+                routes.push(RceRoute { pc: p, base_reg: br, alias0: alias0[br as usize], alias1: STACK_OFF_UNKNOWN, stack_off: STACK_OFF_UNKNOWN });
                 let aoff = alias0[br as usize] as i64;
                 let eo = aoff + (mo as i64);
                 let ee = eo + (w.bytes() as i64);
@@ -14694,6 +14722,7 @@ fn find_rce_window(
                 continue;
             }
             if (br as usize) < 11 && alias1[br as usize] != STACK_OFF_UNKNOWN {
+                routes.push(RceRoute { pc: p, base_reg: br, alias0: STACK_OFF_UNKNOWN, alias1: alias1[br as usize], stack_off: STACK_OFF_UNKNOWN });
                 let aoff = alias1[br as usize] as i64;
                 let eo = aoff + (mo as i64);
                 let ee = eo + (w.bytes() as i64);
@@ -14743,6 +14772,7 @@ fn find_rce_window(
                 snap_sa_max = stack_alias_max;
                 snap_dc = num_dirty_checks;
                 base_r2 = br;
+                routes.push(RceRoute { pc: p, base_reg: br, alias0: STACK_OFF_UNKNOWN, alias1: 0, stack_off: STACK_OFF_UNKNOWN });
                 if saw_cond_jcc { has_speculative_span = true; }
                 if br < 10 {
                     sum1 = vn_sum[br as usize];
@@ -14813,6 +14843,7 @@ fn find_rce_window(
                 bypass_snap_sa_max = stack_alias_max;
                 bypass_snap_dc = num_dirty_checks;
                 bypass_cnt += 1;
+                routes.push(RceRoute { pc: p, base_reg: br, alias0: STACK_OFF_UNKNOWN, alias1: STACK_OFF_UNKNOWN, stack_off: STACK_OFF_UNKNOWN });
                 if is_ld && (ld_dst as usize) < 10 {
                     stack_off[ld_dst as usize] = STACK_OFF_UNKNOWN;
                     alias0[ld_dst as usize] = STACK_OFF_UNKNOWN;
@@ -16798,7 +16829,10 @@ fn emit_block_body(
             if !is_r10_mem
                 && (mem_lut[opc1 as usize] != 0 || opc1 == 0x18 || e.superblock_total_k > 0)
             {
-                if let Some(mut win) = find_rce_window(cfg, text, cur, limit, max_rem, lookup_internal, e) {
+                let mut routes = std::mem::take(&mut e.rce_routes);
+                let window = find_rce_window(cfg, text, cur, limit, max_rem, lookup_internal, e, &mut routes);
+                e.rce_routes = routes;
+                if let Some(mut win) = window {
                 // Pass 36B: Canonicalize 2-base Read+Write windows so the READ base is ALWAYS
                 // `base_r2` (checked FIRST) and the WRITE base is `base_r` (checked SECOND).
                 // Guarantees an OOB read NEVER triggers a spurious CoW materialization on the write base!
@@ -16807,6 +16841,9 @@ fn emit_block_body(
                     std::mem::swap(&mut win.min_off, &mut win.min_off2);
                     std::mem::swap(&mut win.max_end, &mut win.max_end2);
                     std::mem::swap(&mut win.needs_write, &mut win.needs_write2);
+                    for r in &mut e.rce_routes {
+                        std::mem::swap(&mut r.alias0, &mut r.alias1);
+                    }
                     for dc in &mut win.dirty_checks[..win.num_dirty_checks as usize] {
                         dc.1 ^= 1;
                     }
@@ -17255,6 +17292,13 @@ fn emit_block_body(
                 let mut p = cur;
                 let mut f_step = step_idx;
                 while p < win.end_pc_excl {
+                    if let Some(r) = rce_route_at(&e.rce_routes, p).copied() {
+                        e.rce_alias0[r.base_reg as usize] = r.alias0;
+                        e.rce_alias1[r.base_reg as usize] = r.alias1;
+                        if r.stack_off != STACK_OFF_UNKNOWN {
+                            e.stack_reg_off[r.base_reg as usize] = r.stack_off;
+                        }
+                    }
                     e.superblock_cur_step = f_step;
                     e.cur_fault_step = f_step as u16;
                     if let Some(jcc_po) = e.pending_diamond_jcc.take() {
