@@ -1,5 +1,5 @@
 name: runs-b
-on: { push: { branches: [runs-b] } }
+on: { push: { branches: [runs-b], paths: [epoch] } }
 permissions: { contents: read }
 jobs:
   build:

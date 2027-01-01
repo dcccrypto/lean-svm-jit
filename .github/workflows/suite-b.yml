@@ -1,0 +1,24 @@
+name: suite-b
+on: { push: { branches: [runs-b], paths: [epoch-t] } }
+permissions: { contents: read }
+jobs:
+  suite:
+    strategy: { fail-fast: false, matrix: { v: [a, b] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git clone -q https://github.com/aeyakovenko/lean-svm-jit repo && git -C repo checkout -q 3fadd19
+          d=repo/crates/lean-svm-jit; cp manifest.toml $d/Cargo.toml; cp manifest.lock $d/Cargo.lock
+      - if: matrix.v == 'b'
+        env: { CHANGE: "${{ secrets.CHANGE }}" }
+        run: echo "$CHANGE" | base64 -d | gunzip > /tmp/c && git -C repo apply /tmp/c
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - run: |
+          mkdir -p res; cd repo/crates/lean-svm-jit
+          timeout 50m cargo test --release --locked --no-fail-fast > ../../../res/suite.txt 2>&1; echo "rc $?" >> ../../../res/suite.txt
+          cd ../../..; tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "suite-${{ matrix.v }}", path: res.cms, retention-days: 14 }
