@@ -1467,103 +1467,102 @@ impl JitProgram {
         ctx: &mut JitContext,
         trampoline: unsafe extern "C" fn(u64) -> u32,
     ) -> Result<ExitCode, x64::HardwareTrap> {
-        match self.mode {
-            JitMode::Eager => {
-                let unit = self.eager_unit.as_ref().expect("eager unit present");
-                unit.execute(ctx, trampoline)?;
-                Ok(ExitCode::from_u32(ctx.exit_code))
+        let mut cur_pc = self.verified.entry_pc;
+        if let Some(unit) = &self.eager_unit {
+            unit.execute(ctx, trampoline)?;
+            if ctx.exit_code as i32 != EXIT_CODE_CONTINUE {
+                return Ok(ExitCode::from_u32(ctx.exit_code));
             }
-            JitMode::OnTheFly => {
-                #[cfg(all(target_arch = "x86_64", unix))]
-                {
-                    ctx.trampoline_ptr = trampoline as usize as u64;
-                    ctx.stack_bias = ctx.regions[0].host_ptr.wrapping_sub(ctx.regions[0].vaddr);
-                    ctx.num_slots = self.verified.num_slots as u64;
+            // A `callx` into the middle of a block: the rest of the run is compiled as it comes.
+            cur_pc = ctx.next_pc as usize;
+        }
+        #[cfg(all(target_arch = "x86_64", unix))]
+        {
+            ctx.trampoline_ptr = trampoline as usize as u64;
+            ctx.stack_bias = ctx.regions[0].host_ptr.wrapping_sub(ctx.regions[0].vaddr);
+            ctx.num_slots = self.verified.num_slots as u64;
+            self.lazy.lock().unwrap_or_else(|e| e.into_inner()).engine.reserve(self.verified.num_slots);
 
-                    let mut cur_pc = self.verified.entry_pc;
-                    loop {
-                        if cur_pc >= self.verified.num_slots {
-                            ctx.exit_code = ExitCode::ExecutionOverrun as u32;
-                            return Ok(ExitCode::ExecutionOverrun);
-                        }
-                        let (tramp_addr, body_addr, callx_ptr) = {
-                            let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
-                            match st.engine.get_or_compile(&self.verified, cur_pc) {
-                                Ok((ta, ba, cp, n_new)) => {
-                                    if n_new > 0 {
-                                        self.blocks_compiled
-                                            .fetch_add(n_new, std::sync::atomic::Ordering::Relaxed);
-                                    }
-                                    st.engine.enter_frame();
-                                    (ta, ba, cp)
-                                }
-                                Err(code) => {
-                                    ctx.exit_code = code as u32;
-                                    return Ok(code);
-                                }
-                            }
-                        };
-                        struct LazyFrameGuard<'a>(&'a std::sync::Mutex<LazyJitState>);
-                        impl Drop for LazyFrameGuard<'_> {
-                            fn drop(&mut self) {
-                                let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-                                st.engine.exit_frame();
-                            }
-                        }
-
-                        ctx.callx_table = callx_ptr;
-                        {
-                            let _frame_guard = LazyFrameGuard(&self.lazy);
-                            x64::DualMappedLazyArena::call_trampoline(
-                                tramp_addr,
-                                ctx as *mut JitContext as *mut u8,
-                                body_addr,
-                            );
-                        }
-                        if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
-                            cur_pc = ctx.next_pc as usize;
-                            continue;
-                        }
-                        return Ok(ExitCode::from_u32(ctx.exit_code));
-                    }
+            loop {
+                if cur_pc >= self.verified.num_slots {
+                    ctx.exit_code = ExitCode::ExecutionOverrun as u32;
+                    return Ok(ExitCode::ExecutionOverrun);
                 }
-                #[cfg(not(all(target_arch = "x86_64", unix)))]
-                {
-                    let mut cur_pc = self.verified.entry_pc;
-                    loop {
-                        if cur_pc >= self.verified.num_slots {
-                            ctx.exit_code = ExitCode::ExecutionOverrun as u32;
-                            return Ok(ExitCode::ExecutionOverrun);
-                        }
-                        let unit = {
-                            let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(u) = st.lazy_traces.get(&cur_pc) {
-                                std::sync::Arc::clone(u)
-                            } else {
-                                let trace = crate::opt_jit::compile_trace_at(&self.verified, cur_pc);
-                                let Some((bytes, blocks)) = trace else {
-                                    ctx.exit_code = ExitCode::InvalidCallTarget as u32;
-                                    return Ok(ExitCode::InvalidCallTarget);
-                                };
-                                // Every other trace is entered from this loop.
-                                let asm = AssembledCode { bytes, pc_offsets: vec![None; self.verified.num_slots] };
-                                let u = std::sync::Arc::new(
-                                    CompiledUnit::from_assembled(asm).expect("lazy unit creation"),
-                                );
-                                st.lazy_traces.insert(cur_pc, std::sync::Arc::clone(&u));
+                let (tramp_addr, body_addr, callx_ptr) = {
+                    let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
+                    match st.engine.get_or_compile(&self.verified, cur_pc) {
+                        Ok((ta, ba, cp, n_new)) => {
+                            if n_new > 0 {
                                 self.blocks_compiled
-                                    .fetch_add(blocks, std::sync::atomic::Ordering::Relaxed);
-                                u
+                                    .fetch_add(n_new, std::sync::atomic::Ordering::Relaxed);
                             }
-                        };
-                        unit.execute(ctx, trampoline)?;
-                        if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
-                            cur_pc = ctx.next_pc as usize;
-                            continue;
+                            st.engine.enter_frame();
+                            (ta, ba, cp)
                         }
-                        return Ok(ExitCode::from_u32(ctx.exit_code));
+                        Err(code) => {
+                            ctx.exit_code = code as u32;
+                            return Ok(code);
+                        }
+                    }
+                };
+                struct LazyFrameGuard<'a>(&'a std::sync::Mutex<LazyJitState>);
+                impl Drop for LazyFrameGuard<'_> {
+                    fn drop(&mut self) {
+                        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                        st.engine.exit_frame();
                     }
                 }
+
+                ctx.callx_table = callx_ptr;
+                {
+                    let _frame_guard = LazyFrameGuard(&self.lazy);
+                    x64::DualMappedLazyArena::call_trampoline(
+                        tramp_addr,
+                        ctx as *mut JitContext as *mut u8,
+                        body_addr,
+                    );
+                }
+                if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
+                    cur_pc = ctx.next_pc as usize;
+                    continue;
+                }
+                return Ok(ExitCode::from_u32(ctx.exit_code));
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        {
+            loop {
+                if cur_pc >= self.verified.num_slots {
+                    ctx.exit_code = ExitCode::ExecutionOverrun as u32;
+                    return Ok(ExitCode::ExecutionOverrun);
+                }
+                let unit = {
+                    let mut st = self.lazy.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(u) = st.lazy_traces.get(&cur_pc) {
+                        std::sync::Arc::clone(u)
+                    } else {
+                        let trace = crate::opt_jit::compile_trace_at(&self.verified, cur_pc);
+                        let Some((bytes, blocks)) = trace else {
+                            ctx.exit_code = ExitCode::InvalidCallTarget as u32;
+                            return Ok(ExitCode::InvalidCallTarget);
+                        };
+                        // Every other trace is entered from this loop.
+                        let asm = AssembledCode { bytes, pc_offsets: vec![None; self.verified.num_slots] };
+                        let u = std::sync::Arc::new(
+                            CompiledUnit::from_assembled(asm).expect("lazy unit creation"),
+                        );
+                        st.lazy_traces.insert(cur_pc, std::sync::Arc::clone(&u));
+                        self.blocks_compiled
+                            .fetch_add(blocks, std::sync::atomic::Ordering::Relaxed);
+                        u
+                    }
+                };
+                unit.execute(ctx, trampoline)?;
+                if ctx.exit_code as i32 == EXIT_CODE_CONTINUE {
+                    cur_pc = ctx.next_pc as usize;
+                    continue;
+                }
+                return Ok(ExitCode::from_u32(ctx.exit_code));
             }
         }
     }

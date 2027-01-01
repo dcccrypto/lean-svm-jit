@@ -76,6 +76,10 @@ name = "end_of_program"
 required-features = ["litesvm-compat"]
 
 [[test]]
+name = "call_targets"
+required-features = ["litesvm-compat"]
+
+[[test]]
 name = "rent_state_diff"
 required-features = ["litesvm-compat"]
 
