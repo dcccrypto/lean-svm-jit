@@ -1,0 +1,22 @@
+name: Mutants
+on:
+  push:
+    branches: [corpus-mutants]
+permissions:
+  contents: read
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd crates/lean-svm-jit; cargo test --release --no-fail-fast > /tmp/o 2>&1; echo "rc $?"; grep -E "^test result|FAILED|panicked|^error" /tmp/o | head -60
+  mutants:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200]
+    steps:
+      - uses: actions/checkout@v4
+      - run: timeout 3000 mutants/run.sh $(seq ${{ matrix.from }} $(( ${{ matrix.from }} + 5 ))) | tee /tmp/res; grep -c RESULT /tmp/res
