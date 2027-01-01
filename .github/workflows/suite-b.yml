@@ -17,7 +17,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
       - run: |
           mkdir -p res; cd repo/crates/lean-svm-jit
-          timeout 50m cargo test --release --locked --no-fail-fast > ../../../res/suite.txt 2>&1; echo "rc $?" >> ../../../res/suite.txt
+          timeout 50m cargo test --release --locked --no-fail-fast > ../../../res/suite.txt 2>&1 && rc=0 || rc=$?; echo "rc $rc" >> ../../../res/suite.txt
           cd ../../..; tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
       - if: always()
         uses: actions/upload-artifact@v4
