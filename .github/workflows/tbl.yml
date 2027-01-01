@@ -1,0 +1,56 @@
+name: tbl
+on:
+  push:
+    branches: [tbl]
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - run: git clone -q https://github.com/aeyakovenko/lean-svm-jit u1 && git -C u1 checkout -q 1233721
+      - name: s1
+        run: cd t && lake build Bytes.Step Bytes.Elf Bytes.View 2>&1 | grep -v "deprecated\|if_neg\|if_pos\|^$\|i̵\|Hint\|apply\]\|Note:" | tail -60
+      - name: s2
+        if: always()
+        run: cd t && lake build Bytes.Transfer Bytes.TransferSpec 2>&1 | grep -A25 "error\|Built\|success" | cut -c1-600 | tail -80
+      - name: s3
+        if: always()
+        run: cd t && lake build Bytes.TransferChecked 2>&1 | grep -A25 "error\|Built\|success" | cut -c1-700 | head -150
+      - name: s4
+        if: always()
+        run: cd t && python3 -I g/make_cases.py d/p.so cases.txt 300 && python3 -I g/make_cases.py d/p.so cases2.txt 300 checked
+      - name: s5
+        if: always()
+        run: cd t && lake env lean Test.lean 2>&1 | tail -8 | cut -c1-600
+      - name: s6
+        if: always()
+        run: cd t && lake env lean Test2.lean 2>&1 | tail -8 | cut -c1-600
+      - name: s7
+        if: always()
+        run: cd t && lake build Bytes 2>&1 | tail -3 && lake env lean Ax.lean 2>&1 | tr '\n' ' ' | sed 's/Bytes\./\nBytes./g' | cut -c1-300
+      - name: s8
+        if: always()
+        run: cd t && bash mut.sh
+  b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - run: |
+          git clone -q https://github.com/aeyakovenko/lean-svm-jit u1 && git -C u1 checkout -q 1233721
+          git clone -q https://github.com/aeyakovenko/lean-svm u2 && git -C u2 checkout -q b0afb62
+      - name: s1
+        run: cd x && lake build Diff 2>&1 | grep -A20 "error\|success" | cut -c1-500 | tail -60
+      - name: s2
+        if: always()
+        run: cd t && python3 -I g/make_cases.py d/p.so cases.txt 300
+      - name: s3
+        if: always()
+        run: cd x && lake env lean DiffTest.lean 2>&1 | tail -50 | cut -c1-300

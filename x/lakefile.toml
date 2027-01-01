@@ -1,0 +1,13 @@
+name = "diff"
+defaultTargets = ["Diff"]
+
+[[require]]
+name = "bytes"
+path = "../t"
+
+[[require]]
+name = "lean-svm"
+path = "../u2"
+
+[[lean_lib]]
+name = "Diff"
