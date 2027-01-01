@@ -1,16 +1,15 @@
-name: CI
-
+name: Offer
 on:
   push:
-    branches: [main]
-  pull_request:
-
+    branches: [offer-checks]
+permissions:
+  contents: read
 jobs:
-  lean-proofs-and-native-x86-64-jit:
-    name: Lean 4 Proofs + Self-Compiled -fPIC x86-64 ELF .so + LiteSVM Diff Fuzzer
-    runs-on: ubuntu-latest # Real x86_64 Linux hardware!
+  full:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { ref: faster-calls }
 
       - name: Install Lean 4 (elan)
         run: |
@@ -132,3 +131,102 @@ jobs:
           gunzip -c tests/fixtures/pump.bin.gz > /tmp/mainnet_tx_fixtures/pump.bin
           gunzip -c tests/fixtures/jup6.bin.gz > /tmp/mainnet_tx_fixtures/jup6.bin
           cargo test --release -- --nocapture
+
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: faster-calls }
+      - run: |
+          cd crates/lean-svm-jit
+          rustup target add aarch64-unknown-linux-gnu && cargo check --lib --target aarch64-unknown-linux-gnu 2>&1 | tail -3
+          cargo test --test stack_and_regions --test memory_regions --test reentrancy --test agave_runtime_parity 2>&1 | grep -E "^test |panicked|^error" 
+  breaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: p }
+      - uses: actions/checkout@v4
+        with: { ref: faster-calls, path: t }
+      - run: |
+          set +e; cd t/crates/lean-svm-jit
+          for m in none frames one-frame-less not-noted start-noted stack-longer after-call read-only no-add-back sha; do
+            git checkout -q src; [ $m = none ] || python3 ../../../p/k/mutants.py $m || { echo "BREAK $m not applied"; continue; }
+            timeout 600 cargo test --release --test stack_and_regions > /tmp/o 2>&1; grep "^error" -A5 /tmp/o | head -8 | grep -v "test failed"; grep -A2 "panicked at" /tmp/o | head -4 | cut -c1-300
+            timeout 600 cargo test --release --lib sha256 > /tmp/p 2>&1; echo "BREAK $m: $(grep '^test result' /tmp/o | cut -c1-50) | sha $(grep '^test result' /tmp/p | cut -c1-24)"
+          done
+  speed:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: faster-calls-benchmark, fetch-depth: 0 }
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo; cd crates/lean-svm-jit; git fetch -q https://github.com/aeyakovenko/lean-svm-jit main
+          [ "$(git rev-parse FETCH_HEAD)" = "$(git merge-base HEAD FETCH_HEAD)" ] && echo "on his main $(git rev-parse --short FETCH_HEAD)"
+          b() { touch src/*.rs; cargo test --release --test devnet_replay --no-run 2>&1 | tee /tmp/b | grep -E "^error" -A9 || true; cp "$(sed -n 's/.*Executable.*(\(.*\)).*/\1/p' /tmp/b)" /tmp/run-$1; }
+          b with; git checkout -q FETCH_HEAD -- src; b main; sha256sum /tmp/run-* | cut -c1-90
+          for r in 1 2 3; do for v in main with; do /tmp/run-$v --nocapture --test-threads 1 $([ $r = 1 ] || echo speed) 2>&1 | grep -E "^test a_|panicked| ns,|transactions" | sed "s/^/$v: /"; done; done
+  repros:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [main, own]
+        r: [curve-points/curve_points, many-instructions/many_instructions, v0-frames/v0_frames, lazy-loop-exit/lazy_loop_exit, loader-calls/loader_calls]
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "repro/curve-points", fetch-depth: 0 }
+      - run: |
+          set +e; R=${{ matrix.r }}; B=origin/repro/${R%%/*}; T=${R##*/}; git checkout -q --detach $B
+          if [ ${{ matrix.at }} = main ]; then
+            git fetch -q https://github.com/aeyakovenko/lean-svm-jit main; git checkout -q --detach FETCH_HEAD
+            git show $B:crates/lean-svm-jit/tests/$T.rs > crates/lean-svm-jit/tests/repro_$T.rs
+            git ls-tree -r --name-only $B crates/lean-svm-jit/tests/fixtures | grep "/$T" | while read f; do git show $B:$f > $f; done; T=repro_$T
+          fi
+          echo "REPRO $R at $(git rev-parse --short HEAD)"; cd crates/lean-svm-jit; cargo test --release --test $T 2>&1 | grep -E "^error|^test |panicked|litesvm .*here|left:|right:" -A1 | cut -c1-300 | head -60; true
+  replay-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        src: [main, faster]
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: p }
+      - uses: actions/checkout@v4
+        with: { ref: faster-calls, path: t, fetch-depth: 0 }
+      - run: |
+          cd t/crates/lean-svm-jit
+          if [ ${{ matrix.src }} = main ]; then git fetch -q https://github.com/aeyakovenko/lean-svm-jit main; git checkout -q --detach FETCH_HEAD; fi; git log --oneline -1
+          sed -i 's/^litesvm = "=0.18.5"/litesvm = { version = "=0.18.5", features = ["precompiles"] }\nserde_json = "1"\nbase64 = "0.22"\nwincode = "0.6"\nsolana-transaction = { version = "4", features = ["wincode"] }/' Cargo.toml; grep -c wincode Cargo.toml
+          mkdir -p examples; cp ../../../p/k/replay.rs examples/
+          cargo build --release --example replay --config 'profile.release.package.lean-svm-jit.debug-assertions=true' 2>&1 | grep -E "^error|Finished" -A9
+          grep -c "a part of the stack is not clear" target/release/examples/replay || true; cp target/release/examples/replay ../../../run
+      - uses: actions/upload-artifact@v4
+        with: { name: "bin-${{ matrix.src }}", path: run }
+  replay:
+    needs: replay-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        src: [main, faster]
+        part: [0, 1, 2, 3]
+    env:
+      SRC: ${{ matrix.src }}
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "bin-${{ matrix.src }}", path: k }
+      - run: |
+          cd k; chmod +x run; gzip -dk stream.jsonl.gz; mkdir res; export BRIEF=1
+          if [ $PART = 0 ]; then timeout 600 ./run stream.jsonl > res/$SRC-plain.txt 2>&1 || echo "rc $?" >> res/$SRC-plain.txt
+          else for w in 0 1 2 3; do (VARY=16 SHARE=4 SECS=240 SEED=$(( 1300 + PART * 10 + w )) timeout 560 ./run stream.jsonl > res/$SRC-v-$PART-$w.txt 2>&1 || echo "rc $?" >> res/$SRC-v-$PART-$w.txt) & done; wait; fi
+          tail -n 3 res/*plain.txt 2>/dev/null | cut -c1-60; grep -c . res/* ; grep -h "^rc\|panicked" res/* | cut -c1-200 || true
+          tar czf - res | openssl cms -encrypt -binary -aes256 -outform DER -out res.cms cert.pem
+      - uses: actions/upload-artifact@v4
+        with: { name: "res-${{ matrix.src }}-${{ matrix.part }}", path: k/res.cms }
