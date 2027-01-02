@@ -84,7 +84,9 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.Works.transferred_of Bytes.Works.pay_out_transferred Bytes.WorksFour.four_accounts_transferred \
     Bytes.Callee.pays_out_callee Bytes.Callee.accepted_of_region Bytes.Callee.bounds_pay Bytes.Callee.ix_reads \
     Bytes.CalleeFour.pays_in_callee Bytes.CalleeFour.accepted_of_region Bytes.CalleeFour.bounds_four \
-    Bytes.CalleeWitness.pays_out_callee_witness Bytes.CalleeWitness.pays_in_callee_witness | tee build/axioms-model.txt
+    Bytes.CalleeWitness.pays_out_callee_witness Bytes.CalleeWitness.pays_in_callee_witness \
+    Bytes.Ran.pays_out_ran Bytes.Ran.pays_out_ran_transferred Bytes.Ran.pays_in_ran Bytes.Ran.pays_in_ran_transferred \
+    Bytes.Ran.halt_unique | tee build/axioms-model.txt
   echo "--"
   (cd lean && lake env lean Test3.lean)
   (cd model && lake env lean JoinTest.lean && lake env lean JoinFourTest.lean) | tee build/join.txt
@@ -99,7 +101,9 @@ if [ "${HIS:-1}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
   build model His his.log
   (cd model && lake env lean AxHis.lean) > build/axioms3.txt
   python3 tool/axioms.py build/axioms3.txt Bytes.CalleeHis.pays_out_callee_his Bytes.CalleeHis.pays_in_callee_his \
-    Bytes.CalleeHis.metasOf_is_his Bytes.CalleeHis.instrStart_is_his Bytes.CalleeHis.tcData_is_his | tee build/axioms-his.txt
+    Bytes.CalleeHis.metasOf_is_his Bytes.CalleeHis.instrStart_is_his Bytes.CalleeHis.tcData_is_his \
+    Bytes.CalleeHis.pays_out_of_deployedBy Bytes.CalleeHis.pays_in_of_deployedBy \
+    Bytes.CalleeHis.tokenRan_in_his_names | tee build/axioms-his.txt
 fi
 if [ "${1:-}" != "--no-model" ]; then
   echo "== done"

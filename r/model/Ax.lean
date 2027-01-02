@@ -9,6 +9,7 @@ import WorksFour
 import Callee
 import CalleeFour
 import CalleeWitness
+import Ran
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -59,3 +60,8 @@ import CalleeWitness
 #print axioms Bytes.CalleeFour.bounds_four
 #print axioms Bytes.CalleeWitness.pays_out_callee_witness
 #print axioms Bytes.CalleeWitness.pays_in_callee_witness
+#print axioms Bytes.Ran.pays_out_ran
+#print axioms Bytes.Ran.pays_out_ran_transferred
+#print axioms Bytes.Ran.pays_in_ran
+#print axioms Bytes.Ran.pays_in_ran_transferred
+#print axioms Bytes.Ran.halt_unique

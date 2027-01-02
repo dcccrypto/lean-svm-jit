@@ -122,6 +122,15 @@ s/ \[kSrc\] post) kMint kSrc kDst kSrc$/ [kSrc] post) kMint kDst kSrc kSrc/
 s/^          250 := by$/          251 := by/
 s/^          kPayer 250 := by$/          kSrc 250 := by/
 LIST
+run Ran.lean <<'LIST'
+s/^    post.cpiCalls = \[\]$/    True/
+s/^    st.getReg 0 = 0 ∧$/    st.getReg 0 = 1 ∧/
+s/^    (ran : TokenRan 218 (tcData amt dec) (paysOut vault mint dest) c c') :$/    (ran : TokenRan 217 (tcData amt dec) (paysOut vault mint dest) c c') :/
+s/^    Transferred c c' mint vault dest vault amt := by$/    Transferred c c' mint dest vault vault amt := by/
+s/^    Transferred c c' mint source vault authority amt := by$/    Transferred c c' mint vault source authority amt := by/
+s/^    (∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ accounts) ∧$/    True ∧/
+s/^    ∃ c', TokenRan 218 (tcData amt dec) (paysOut vault mint dest) c c' := by$/    ∃ c', TokenRan 218 (tcData amt dec) (paysOut dest mint vault) c c' := by/
+LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/
 s/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 16 ∈ signers)/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 128 ∈ signers)/

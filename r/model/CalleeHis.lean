@@ -1,6 +1,8 @@
 import Callee
 import CalleeFour
+import Ran
 import LeanSVM.Svm.ElfStep
+import LeanSVM.Svm.ElfCarries
 import LeanSVM.Verify.TransactionHandlerTransfer
 
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.Join Bytes.JoinFour Bytes.Callee Bytes.CalleeFour
@@ -9,6 +11,7 @@ open LeanSVM (ACC_MEM_LO SvmState CpiInvocation)
 open LeanSVM.Verify (Pubkey splTokenProgId splToken2022ProgId Chain TxAccMeta VerifyCpiHandler commitIx Transferred AgaveTxBounds
   EndAccepted)
 open LeanSVM.Verify.ConstructiveChainAuto (SplTransferFacts)
+open Bytes.Ran (TokenRan pays_out_ran_transferred pays_in_ran_transferred)
 
 namespace Bytes.CalleeHis
 
@@ -82,5 +85,62 @@ theorem pays_in_callee_his (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (s
           source vault authority amt :=
   pays_in_callee sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c source mint vault authority amt dec hSV hSA hMA
     hVA facts tag01 sizeA notMs inner linked returns signers ix hdata hsigners L F hc
+
+theorem tokenRan_in_his_names (budget : Int) (data : List UInt8) (accounts : List (Pubkey × Bool × Bool))
+    (c c' : Chain) :
+    TokenRan budget data accounts c c' ↔
+      ∃ (inner : VerifyCpiHandler) (linked : List (List UInt8))
+        (returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8))
+        (signers : List Pubkey) (ix : ByteArray) (post : SvmState),
+        ix.data.toList = data ∧
+        (∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ accounts) ∧
+        AgaveTxBounds c (LeanSVM.Verify.metasOf accounts) signers ix ∧
+        Bytes.Ran.MachineRan budget (Bytes.Ran.inputSize c (LeanSVM.Verify.metasOf accounts) signers ix)
+          (LeanSVM.Svm.instrStart c (LeanSVM.Verify.metasOf accounts) signers ix splTokenProgId inner linked returns)
+          post ∧
+        EndAccepted c (LeanSVM.Verify.metasOf accounts) signers splTokenProgId post ∧
+        c' = commitIx c (LeanSVM.Verify.metasOf accounts) signers post :=
+  Iff.rfl
+
+theorem pays_out_of_deployedBy {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    (deployed : LeanSVM.Svm.DeployedBy (TokenRan 218) splTokenProgId cpi linked)
+    {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c1 : Chain} {vault mint dest : Pubkey} {amt : UInt64}
+    {dec : UInt8}
+    (presents : LeanSVM.Verify.Presents mem inv splTokenProgId
+      (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysOut vault mint dest) c1)
+    (answered : cpi mem inv = (0, mem')) :
+    ∃ c0 c', LeanSVM.Verify.SameContents (paysOut vault mint dest) c0 c1 ∧ c0.sysvars = c1.sysvars ∧
+      LeanSVM.Verify.WrittenBack mem' inv (paysOut vault mint dest) c' ∧
+      (vault ≠ dest →
+        SplTransferFacts (c0.acctOrEmpty vault) (c0.acctOrEmpty mint) (c0.acctOrEmpty dest) mint vault amt dec →
+        ((c0.acctOrEmpty vault).splDelegateOpt = 0 ∨ (c0.acctOrEmpty vault).splDelegateOpt = 1) →
+        Transferred c0 c' mint vault dest vault amt) := by
+  obtain ⟨_, h⟩ := deployed
+  obtain ⟨c0, c', same, clock, ran, back, _⟩ := h mem inv mem' _ _ c1 presents answered
+  exact ⟨c0, c', same, clock, back, fun hVD facts tag01 =>
+    pays_out_ran_transferred c0 c' vault mint dest amt dec hVD facts tag01 ran⟩
+
+theorem pays_in_of_deployedBy {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    (deployed : LeanSVM.Svm.DeployedBy (TokenRan 153) splTokenProgId cpi linked)
+    {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c1 : Chain} {source mint vault authority : Pubkey}
+    {amt : UInt64} {dec : UInt8}
+    (presents : LeanSVM.Verify.Presents mem inv splTokenProgId
+      (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysIn source mint vault authority) c1)
+    (answered : cpi mem inv = (0, mem')) :
+    ∃ c0 c', LeanSVM.Verify.SameContents (paysIn source mint vault authority) c0 c1 ∧ c0.sysvars = c1.sysvars ∧
+      LeanSVM.Verify.WrittenBack mem' inv (paysIn source mint vault authority) c' ∧
+      (source ≠ vault → source ≠ authority → mint ≠ authority → vault ≠ authority →
+        SplTransferFacts (c0.acctOrEmpty source) (c0.acctOrEmpty mint) (c0.acctOrEmpty vault) mint authority amt
+          dec →
+        ((c0.acctOrEmpty source).splDelegateOpt = 0 ∨ (c0.acctOrEmpty source).splDelegateOpt = 1) →
+        (c0.acctOrEmpty authority).data.size ≤ 10485760 →
+        ((c0.acctOrEmpty authority).data.size = 355 →
+          (c0.acctOrEmpty authority).owner ≠ splTokenProgId ∧
+            (c0.acctOrEmpty authority).owner ≠ splToken2022ProgId) →
+        Transferred c0 c' mint source vault authority amt) := by
+  obtain ⟨_, h⟩ := deployed
+  obtain ⟨c0, c', same, clock, ran, back, _⟩ := h mem inv mem' _ _ c1 presents answered
+  exact ⟨c0, c', same, clock, back, fun hSV hSA hMA hVA facts tag01 sizeA notMs =>
+    pays_in_ran_transferred c0 c' source mint vault authority amt dec hSV hSA hMA hVA facts tag01 sizeA notMs ran⟩
 
 end Bytes.CalleeHis
