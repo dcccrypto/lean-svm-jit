@@ -1,5 +1,6 @@
 import Rule
 import RuleSelf
+import Join
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -13,3 +14,7 @@ import RuleSelf
 #print axioms Bytes.RuleSelf.token_rule_of_spec
 #print axioms Bytes.RuleSelf.hyps_of_invariant
 #print axioms Bytes.TransferCheckedSelf.spec_ends
+#print axioms Bytes.Join.pay_out_joins
+#print axioms Bytes.Join.serialized_pay
+#print axioms Bytes.Join.commit_pay
+#print axioms Bytes.Join.pay_specs

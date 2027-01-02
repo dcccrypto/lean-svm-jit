@@ -71,7 +71,8 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.Rule.t_f_m Bytes.Rule.token_rule_of_spec Bytes.Rule.t_f_s \
     Bytes.Rule.hyps_of_invariant Bytes.TransferChecked.spec_ends \
     Bytes.RuleSelf.token_rule_all_accounts Bytes.RuleSelf.token_rule_on_mainnet_of_invariant \
-    Bytes.RuleSelf.token_rule_of_spec Bytes.RuleSelf.hyps_of_invariant Bytes.TransferCheckedSelf.spec_ends
+    Bytes.RuleSelf.token_rule_of_spec Bytes.RuleSelf.hyps_of_invariant Bytes.TransferCheckedSelf.spec_ends \
+    Bytes.Join.pay_out_joins Bytes.Join.serialized_pay Bytes.Join.commit_pay Bytes.Join.pay_specs
   echo "--"
   (cd lean && lake env lean Test3.lean)
 
