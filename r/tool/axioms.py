@@ -10,8 +10,8 @@ WITNESS ={"Bytes.Witness.transfer_witness","Bytes.Witness.field_witness","Bytes.
 "Bytes.CalleeWitness.pays_out_callee_witness","Bytes.CalleeWitness.pays_in_callee_witness",
 "Bytes.ReturnedWitness.presents","Bytes.ReturnedWitness.pays_out_answered_witness",
 "Bytes.ReturnedWitnessIn.presents","Bytes.ReturnedWitnessIn.pays_in_answered_witness",
-"Bytes.AgreesWitness.accepts","Bytes.AgreesWitness.pays_out_agrees_witness",
-"Bytes.AgreesWitnessIn.accepts","Bytes.AgreesWitnessIn.pays_in_agrees_witness"}
+"Bytes.AgreesWitness.pays_out_joins_witness","Bytes.AgreesWitness.pays_out_is_call_witness",
+"Bytes.AgreesWitnessIn.pays_in_joins_witness","Bytes.AgreesWitnessIn.pays_in_is_call_witness"}
 found ,bad ={},[]
 for m in re .finditer (r"'([^']+)' depends on axioms: \[([^\]]*)\]",text ):
     found [m .group (1 )]=[a .strip ()for a in m .group (2 ).split (",")if a .strip ()]

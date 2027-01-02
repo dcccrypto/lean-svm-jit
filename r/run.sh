@@ -108,10 +108,14 @@ if [ "${HIS:-1}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
     Bytes.Returned.pays_in_returned Bytes.ReturnedWitness.presents \
     Bytes.ReturnedWitness.pays_out_answered_witness Bytes.ReturnedWitnessIn.presents \
     Bytes.ReturnedWitnessIn.pays_in_answered_witness Bytes.Agrees.answers_of_bytes Bytes.Agrees.shows_amount \
-    Bytes.Agrees.resolved_out Bytes.Agrees.pays_out_agrees Bytes.Agrees.pays_out_after_call \
-    Bytes.AgreesWitness.accepts Bytes.AgreesWitness.pays_out_agrees_witness Bytes.Agrees.resolved_in \
-    Bytes.Agrees.pays_in_agrees Bytes.Agrees.pays_in_after_call Bytes.AgreesWitnessIn.accepts \
-    Bytes.AgreesWitnessIn.pays_in_agrees_witness | tee build/axioms-his.txt
+    Bytes.Agrees.resolved_out \
+    Bytes.Agrees.ran_untouched Bytes.Agrees.pays_out_agrees Bytes.Agrees.pays_out_after_call \
+    Bytes.Agrees.signs_of_same Bytes.Agrees.pays_out_accepts Bytes.Agrees.pays_out_joins \
+    Bytes.Agrees.pays_out_is_call Bytes.Agrees.resolved_in Bytes.Agrees.pays_in_agrees \
+    Bytes.Agrees.pays_in_after_call Bytes.Agrees.pays_in_accepts Bytes.Agrees.pays_in_joins \
+    Bytes.Agrees.pays_in_is_call Bytes.AgreesWitness.pays_out_joins_witness \
+    Bytes.AgreesWitness.pays_out_is_call_witness Bytes.AgreesWitnessIn.pays_in_joins_witness \
+    Bytes.AgreesWitnessIn.pays_in_is_call_witness | tee build/axioms-his.txt
 fi
 if [ "${1:-}" != "--no-model" ]; then
   echo "== done"

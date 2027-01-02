@@ -203,7 +203,9 @@ theorem resolved_out {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : P
       memReadPubkey mem m₂.pubkeyPtr = dest ∧ memReadPubkey mem m₃.pubkeyPtr = vault)
     (count : inv.metasLen = 4) (pointer : inv.metasPtr ≠ 0) (vm : vault ≠ mint) (vd : vault ≠ dest)
     (md : mint ≠ dest) :
-    ∃ r, resolveDefaultCpiInfos mem inv = some [s, r, d, s] := by
+    ∃ r, resolveDefaultCpiInfos mem inv = some [s, r, d, s] ∧
+      ∃ infoPtr keyPtr, r = { m with infoPtr := infoPtr, keyPtr := keyPtr } ∧
+        memReadBytes mem keyPtr 32 = memReadBytes mem m.keyPtr 32 := by
   obtain ⟨m₀, m₁, m₂, m₃, decoded, k₀, k₁, k₂, k₃⟩ := metas
   obtain ⟨ks, km, kd⟩ := keys
   have eq (p q : UInt64) (u v : Pubkey) (hp : memReadPubkey mem p = u) (hq : memReadPubkey mem q = v) :
@@ -243,11 +245,11 @@ theorem resolved_out {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : P
   obtain ⟨r₂, taken2, run2⟩ := resolveCpiMetaInfos_cons_taken found2 run3
   have is2 : r₂ = d := taken2.eq_of_noProgramRecord third
   rw [is2] at run2
-  obtain ⟨r₁, -, run1⟩ := resolveCpiMetaInfos_cons_taken found1 run2
+  obtain ⟨r₁, taken1, run1⟩ := resolveCpiMetaInfos_cons_taken found1 run2
   obtain ⟨r₀, taken0, run0⟩ := resolveCpiMetaInfos_cons_taken found0 run1
   have is0 : r₀ = s := taken0.eq_of_noProgramRecord first
   rw [is0] at run0
-  refine ⟨r₁, ?_⟩
+  refine ⟨r₁, ?_, taken1.of_records (at_.records m (by simp [infos])) (bytes _ m.keyPtr mint k₁ km)⟩
   unfold resolveDefaultCpiInfos
   rw [decoded, count]
   have no : (((4 : UInt64) != 0 && inv.metasPtr == 0) || decide ((4 : UInt64) > 255)) = false := by
@@ -255,6 +257,22 @@ theorem resolved_out {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : P
     decide
   rw [no]
   exact run0
+
+theorem ran_untouched {budget : Int} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {c c' : Chain}
+    (ran : TokenRan budget data accounts c c') (key : Pubkey)
+    (free : ∀ signer, (key, true, signer) ∉ accounts) : c'.acctOrEmpty key = c.acctOrEmpty key := by
+  obtain ⟨inner, linked, returns, signers, ix, post, -, -, -, -, -, rfl⟩ := ran
+  have readonly : metaIsWritable (metasOf accounts) key = false := by
+    refine Bool.eq_false_iff.mpr fun writable => ?_
+    unfold metaIsWritable metasOf at writable
+    rw [List.any_eq_true] at writable
+    obtain ⟨m, member, both⟩ := writable
+    obtain ⟨⟨k, w, sg⟩, among, rfl⟩ := List.mem_map.mp member
+    simp only [Bool.and_eq_true, beq_iff_eq] at both
+    obtain ⟨rfl, rfl⟩ := both
+    exact free sg among
+  unfold Chain.acctOrEmpty
+  rw [commitIx_readOnly_eq c (metasOf accounts) signers post readonly]
 
 theorem data_length (amt : UInt64) (dec : UInt8) :
     (LeanSVM.Verify.CallRecord.transferCheckedData amt dec).length = 10 := by
@@ -348,7 +366,7 @@ theorem pays_out_agrees {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c :
     unfold cpiCalleeIsWritable at writeSrc
     rw [zero] at writeSrc
     simp at writeSrc
-  obtain ⟨r, resolved⟩ := resolved_out presents infos ⟨sAt.key, mAt.key, dAt.key⟩
+  obtain ⟨r, resolved, -⟩ := resolved_out presents infos ⟨sAt.key, mAt.key, dAt.key⟩
     ⟨m₀, m₁, m₂, m₃, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1.1,
       pubkey_of_bytes metas.2.2.2.1⟩ count pointer hVM hVD hMD
 
@@ -510,12 +528,10 @@ theorem pays_out_after_call {c c2 : Chain} {vault mint dest : Pubkey} {amt : UIn
     (plain : (c.acctOrEmpty vault).splDelegateOpt = 0) :
     ∃ c1 : Chain,
       TokenRan 218 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysOut vault mint dest) c c1 ∧
-      LeanSVM.Verify.CpiAccountSnapshot.of (c2.acctOrEmpty vault) =
-        LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty vault) ∧
-      LeanSVM.Verify.CpiAccountSnapshot.of (c2.acctOrEmpty dest) =
-        LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty dest) ∧
+      (∀ key : Pubkey, LeanSVM.Verify.CpiAccountSnapshot.of (c2.acctOrEmpty key) =
+        LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty key)) ∧
       Transferred c c2 mint vault dest vault amt := by
-  obtain ⟨mem, inv, mem', shown, run, -, answered⟩ := called
+  obtain ⟨mem, inv, mem', shown, run, others, answered⟩ := called
   obtain ⟨c1, ran, lengths, returned⟩ := pays_out_agrees shown run hVD facts plain
   have len : inv.infos.length = 4 := by
     have h := congrArg List.length shown.infos
@@ -527,12 +543,263 @@ theorem pays_out_after_call {c c2 : Chain} {vault mint dest : Pubkey} {amt : UIn
   have lt2 : 2 < inv.infos.length := by omega
   have h0 := List.getElem?_eq_getElem lt0
   have h2 := List.getElem?_eq_getElem lt2
-  refine ⟨c1, ran, ?_, ?_,
+  have atVault := (answered 0 (vault, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).trans
+    (returned 0 (vault, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).symm
+  have atDest := (answered 2 (dest, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).trans
+    (returned 2 (dest, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).symm
+  refine ⟨c1, ran, fun key => ?_,
     Bytes.CalleeHis.pays_out_answered shown hVD facts (Or.inl plain) ran lengths returned answered⟩
-  · exact (answered 0 (vault, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).trans
-      (returned 0 (vault, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).symm
-  · exact (answered 2 (dest, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).trans
-      (returned 2 (dest, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).symm
+  by_cases hv : key = vault
+  · rw [hv]
+    exact atVault
+  by_cases hd : key = dest
+  · rw [hd]
+    exact atDest
+  have free : ∀ signer, (key, true, signer) ∉ paysOut vault mint dest := by
+    intro signer member
+    have listed : (key, true, signer) ∈
+        [(vault, true, false), (mint, false, false), (dest, true, false), (vault, false, true)] := member
+    rcases List.mem_cons.mp listed with h | listed
+    · exact hv (congrArg Prod.fst h)
+    rcases List.mem_cons.mp listed with h | listed
+    · exact absurd (show true = false from congrArg (·.2.1) h) (by decide)
+    rcases List.mem_cons.mp listed with h | listed
+    · exact hd (congrArg Prod.fst h)
+    rcases List.mem_cons.mp listed with h | listed
+    · exact absurd (show true = false from congrArg (·.2.1) h) (by decide)
+    · exact absurd listed List.not_mem_nil
+  rw [others key free, ran_untouched ran key free]
+
+theorem signs_of_same {mem : UInt64 → UInt8} {inv : CpiInvocation} {s a : CpiAccountInfo}
+    (keys : memReadPubkey mem s.keyPtr = memReadPubkey mem a.keyPtr) (one : s.lamportsPtr = a.lamportsPtr)
+    (i : Nat) : cpiCalleeIsSigner mem inv i s = cpiCalleeIsSigner mem inv i a := by
+  have same : memReadBytes mem s.keyPtr 32 = memReadBytes mem a.keyPtr 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, keys]
+  have eq : ∀ p, memEq32 mem s.keyPtr p = memEq32 mem a.keyPtr p := fun p => by
+    rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, memEq32_iff_memReadPubkey, keys]
+  have seeds : cpiSignedBySeeds mem inv.callerProgramId s.keyPtr inv.seedsPtr inv.seedsLen =
+      cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen :=
+    cpiSignedBySeeds_of_same_key same
+  have privileges : cpiCallerPrivileges inv.callerSlotPrivileges mem s =
+      cpiCallerPrivileges inv.callerSlotPrivileges mem a := by
+    first
+      | (unfold cpiCallerPrivileges; rw [one])
+      | simp only [cpiCallerPrivileges, one]
+  unfold cpiCalleeIsSigner
+  simp only [eq, seeds, privileges]
+
+theorem pays_out_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysOut vault mint dest) c)
+    (hVD : vault ≠ dest)
+    (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
+    (once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
+      s.lamportsPtr = a.lamportsPtr) :
+    ∃ mem' : UInt64 → UInt8, defaultCpiHandler mem inv = (0, mem') := by
+  have hVM : vault ≠ mint := Bytes.Ran.keys_differ facts.srcSize facts.mintSize (by decide)
+  have hMD : mint ≠ dest := Bytes.Ran.keys_differ facts.mintSize facts.dstSize (by decide)
+
+  have len : inv.infos.length = 4 := by
+    have h := congrArg List.length presents.infos
+    first
+      | (rw [List.length_map, List.length_map] at h; exact h)
+      | (simp only [List.length_map] at h; exact h)
+      | (simp [paysOut] at h; omega)
+  obtain ⟨s, m, d, a, infos⟩ := four_of_length inv.infos len
+  have shots := presents.infos
+  rw [infos] at shots
+  simp only [paysOut, List.map_cons, List.map_nil, List.cons.injEq, and_true] at shots
+  have sAt : Of mem s c vault := of_snapshot shots.1
+  have mAt : Of mem m c mint := of_snapshot shots.2.1
+  have dAt : Of mem d c dest := of_snapshot shots.2.2.1
+  have aAt : Of mem a c vault := of_snapshot shots.2.2.2
+
+  have length : inv.dataLen.toNat = 10 := by
+    have h := congrArg List.length presents.data
+    rw [bytes_length] at h
+    exact h.trans (data_length amt dec)
+  have bytes := presents.data
+  rw [length] at bytes
+  change mem inv.dataPtr :: memReadBytes mem (inv.dataPtr + 1) 9 =
+    12 :: (LeanSVM.Verify.u64ToLeBytes amt ++ [dec]) at bytes
+  injection bytes with op rest
+  have last : memReadBytes mem (inv.dataPtr + 1) 9 =
+      memReadBytes mem (inv.dataPtr + 1) 8 ++ [mem (inv.dataPtr + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1)] := rfl
+  rw [last] at rest
+  have first8 : memReadBytes mem (inv.dataPtr + 1) 8 = LeanSVM.Verify.u64ToLeBytes amt :=
+    (List.append_inj' rest rfl).1
+  have value : memReadU64 mem (inv.dataPtr + 1) = amt := by
+    rw [memReadBytes_8_eq_u64ToLeBytes] at first8
+    have both : pubkeyToBytes ⟨memReadU64 mem (inv.dataPtr + 1), 0, 0, 0⟩ = pubkeyToBytes ⟨amt, 0, 0, 0⟩ := by
+      unfold pubkeyToBytes
+      dsimp only
+      rw [first8]
+    exact congrArg Pubkey.w0 (pubkeyToBytes_injective both)
+  have program : memReadPubkey mem inv.progKeyPtr = splTokenProgId := pubkey_of_bytes presents.program
+  have token : isSplTokenV1Inv mem inv :=
+    ⟨congrArg Pubkey.w0 program, congrArg Pubkey.w1 program, congrArg Pubkey.w2 program,
+      congrArg Pubkey.w3 program⟩
+  have long : inv.dataLen ≥ 10 := UInt64.le_iff_toNat_le.mpr (by
+    rw [length]
+    decide)
+
+  have metas := presents.metas
+  have metasLen : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length = 4 := by
+    have h := congrArg List.length metas
+    first
+      | (rw [List.length_map, List.length_map] at h; exact h)
+      | (simp only [List.length_map] at h; exact h)
+      | (simp [paysOut] at h; omega)
+  obtain ⟨m₀, m₁, m₂, m₃, e⟩ := four_of_length _ metasLen
+  rw [e] at metas
+  simp only [paysOut, List.map_cons, List.map_nil, List.cons.injEq, Prod.mk.injEq, and_true] at metas
+  have count : inv.metasLen = 4 := by
+    have size : ∀ (n : Nat) (p : UInt64), (decodeCpiMetas mem p n).length = n := fun n => by
+      induction n with
+      | zero => exact fun _ => rfl
+      | succ n ih => exact fun p => congrArg (· + 1) (ih (p + 16))
+    have h := size inv.metasLen.toNat inv.metasPtr
+    rw [e] at h
+    exact UInt64.toNat_inj.mp h.symm
+  have writeSrc : cpiCalleeIsWritable mem inv 0 s = true :=
+    (presents.privileges 0 _ s rfl (by rw [infos]; rfl)).1 rfl
+  have pointer : inv.metasPtr ≠ 0 := fun zero => by
+    unfold cpiCalleeIsWritable at writeSrc
+    rw [zero] at writeSrc
+    simp at writeSrc
+  obtain ⟨r, resolved, infoPtr, keyPtr, rfl, sameKey⟩ := resolved_out presents infos ⟨sAt.key, mAt.key, dAt.key⟩
+    ⟨m₀, m₁, m₂, m₃, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1.1,
+      pubkey_of_bytes metas.2.2.2.1⟩ count pointer hVM hVD hMD
+  have keyR : memReadPubkey mem keyPtr = mint := by
+    have h := sameKey
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem] at h
+    exact (pubkeyToBytes_injective h).trans mAt.key
+
+  have writeDst : cpiCalleeIsWritable mem inv 2 d = true :=
+    (presents.privileges 2 _ d rfl (by rw [infos]; rfl)).1 rfl
+  have signsA : cpiCalleeIsSigner mem inv 3 a = true :=
+    (presents.privileges 3 _ a rfl (by rw [infos]; rfl)).2 rfl
+  have signs : cpiCalleeIsSigner mem inv 3 s = true :=
+    (signs_of_same (sAt.key.trans aAt.key.symm) (once s a (by rw [infos]; rfl) (by rw [infos]; rfl)) 3).trans signsA
+  have so : memEq32 mem s.ownerPtr inv.progKeyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [sAt.owner, program, facts.srcOwner])
+  have mo : memEq32 mem m.ownerPtr inv.progKeyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [mAt.owner, program, facts.mintOwner])
+  have do_ : memEq32 mem d.ownerPtr inv.progKeyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [dAt.owner, program, facts.dstOwner])
+  have ss : s.dataLen = 165 := UInt64.toNat_inj.mp (sAt.size.trans facts.srcSize)
+  have ds : d.dataLen = 165 := UInt64.toNat_inj.mp (dAt.size.trans facts.dstSize)
+  have ms : m.dataLen = 82 := UInt64.toNat_inj.mp (mAt.size.trans facts.mintSize)
+  have mintSize := facts.mintSize
+  have mi : mem (m.dataPtr + 45) = 1 := by
+    have h := mAt.bytes.read 45 (by omega)
+    rw [show UInt64.ofNat 45 = (45 : UInt64) from rfl] at h
+    exact h.trans facts.mintInit
+  have nine : mem (inv.dataPtr + 9) = dec := by
+    have h := (List.cons.inj (List.append_inj' rest rfl).2).1
+    have at9 : inv.dataPtr + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = inv.dataPtr + 9 := by
+      first
+        | (simp only [UInt64.add_assoc]; rfl)
+        | (simp only [UInt64.add_assoc])
+        | (simp only [UInt64.add_assoc]; decide)
+    rw [at9] at h
+    exact h
+  have mdec : mem (m.dataPtr + 44) = mem (inv.dataPtr + 9) := by
+    have h := mAt.bytes.read 44 (by omega)
+    rw [show UInt64.ofNat 44 = (44 : UInt64) from rfl] at h
+    rw [nine]
+    exact h.trans facts.mintDecimals
+
+  have srcWords := LeanSVM.Verify.SplTransfer.words sAt facts.srcSize
+  have dstWords := LeanSVM.Verify.SplTransfer.words dAt facts.dstSize
+  have sMember : s ∈ inv.infos := infos ▸ List.mem_cons_self
+  have dMember : d ∈ inv.infos := infos ▸ List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  have keysDiffer : memReadPubkey mem s.keyPtr ≠ memReadPubkey mem d.keyPtr := by
+    rw [sAt.key, dAt.key]
+    exact hVD
+  have ps := presents.placed sMember
+  have pd := presents.placed dMember
+  have between := presents.disjoint sMember dMember keysDiffer
+  have sLen : s.dataLen.toNat = 165 := sAt.size.trans facts.srcSize
+  have dLen : d.dataLen.toNat = 165 := dAt.size.trans facts.dstSize
+  have sHigh := ps.high
+  have dHigh := pd.high
+  have sData := ps.data
+  have dData := pd.data
+  have sixtyFour : (64 : UInt64).toNat = 64 := rfl
+  have eight : (8 : UInt64).toNat = 8 := rfl
+  have srcAt : (s.dataPtr + 64).toNat = s.dataPtr.toNat + 64 := by
+    rw [u64_add_toNat_noWrap (by omega), sixtyFour]
+  have dstAt : (d.dataPtr + 64).toNat = d.dataPtr.toNat + 64 := by
+    rw [u64_add_toNat_noWrap (by omega), sixtyFour]
+  have apart : spansDisjoint (s.dataPtr + 64) 8 (d.dataPtr + 64) 8 := by
+    unfold spansDisjoint
+    omega
+  have srcFits : (s.dataPtr + 64).toNat + 8 ≤ 2 ^ 64 := by omega
+  have dstFits : (d.dataPtr + 64).toNat + 8 ≤ 2 ^ 64 := by omega
+
+  have srcPlain : memReadU32 mem (s.dataPtr + 109) = 0 := srcWords.native.trans facts.srcNative
+  have dstPlain : memReadU32 mem (d.dataPtr + 109) = 0 := dstWords.native.trans facts.dstNative
+  have owns : memEq32 mem (s.dataPtr + 32) s.keyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.owner, sAt.key]; exact facts.srcAuthority)
+  have sst : mem (s.dataPtr + 108) = 1 := srcWords.state.trans facts.srcInit
+  have dst_ : mem (d.dataPtr + 108) = 1 := dstWords.state.trans facts.dstInit
+  have smint : memEq32 mem s.dataPtr keyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.mint, keyR]; exact facts.srcMint)
+  have sdmint : memEq32 mem s.dataPtr d.dataPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.mint, dstWords.mint, facts.dstMint]; exact facts.srcMint)
+  have bal : (memReadU64 mem (inv.dataPtr + 1)).toNat ≤ (memReadU64 mem (s.dataPtr + 64)).toNat := by
+    rw [value, srcWords.amount]
+    exact facts.debit
+  have unmatched : (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) s.keyPtr) = false := by
+    rcases facts.noMatchingDelegate with no | other
+    · rw [srcWords.delegateOpt, beq_eq_false_iff_ne.mpr no, Bool.false_and]
+    · rw [LeanSVM.Verify.SplTransfer.pubkey_eq srcWords.delegate sAt.key, decide_eq_false other, Bool.and_false]
+  have notSelf : memEq32 mem s.keyPtr d.keyPtr = false := by
+    rw [LeanSVM.Verify.SplTransfer.pubkey_eq sAt.key dAt.key]
+    exact decide_eq_false hVD
+  have room : (memReadU64 mem (d.dataPtr + 64)).toNat + (memReadU64 mem (inv.dataPtr + 1)).toNat < 2 ^ 64 := by
+    rw [dstWords.amount, value]
+    exact facts.credit
+  obtain ⟨run, -, -⟩ := defaultCpiHandler_splTransferChecked_succeeds mem inv s
+    { m with infoPtr := infoPtr, keyPtr := keyPtr } d s [] token long op resolved writeSrc writeDst signs so mo do_ ss
+    ds ms mi mdec sst dst_ smint sdmint srcPlain dstPlain owns unmatched notSelf apart srcFits dstFits bal room
+  exact ⟨_, run⟩
+
+theorem pays_out_joins {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysOut vault mint dest) c)
+    (hVD : vault ≠ dest)
+    (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
+    (plain : (c.acctOrEmpty vault).splDelegateOpt = 0)
+    (once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
+      s.lamportsPtr = a.lamportsPtr) :
+    ∃ (mem' : UInt64 → UInt8) (c1 : Chain), defaultCpiHandler mem inv = (0, mem') ∧
+      TokenRan 218 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysOut vault mint dest) c c1 ∧
+      (∀ (i : Nat) (info : CpiAccountInfo), inv.infos[i]? = some info →
+        memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen) ∧
+      Answered mem' inv splTokenProgId (paysOut vault mint dest) c c1 := by
+  obtain ⟨mem', accepted⟩ := pays_out_accepts presents hVD facts once
+  obtain ⟨c1, ran, rest⟩ := pays_out_agrees presents accepted hVD facts plain
+  exact ⟨mem', c1, accepted, ran, rest⟩
+
+theorem pays_out_is_call {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysOut vault mint dest) c)
+    (hVD : vault ≠ dest)
+    (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
+    (plain : (c.acctOrEmpty vault).splDelegateOpt = 0)
+    (once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
+      s.lamportsPtr = a.lamportsPtr) :
+    ∃ c1 : Chain,
+      TokenRan 218 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysOut vault mint dest) c c1 ∧
+      AfterCall defaultCpiHandler splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+        (paysOut vault mint dest) c c1 := by
+  obtain ⟨mem', c1, accepted, ran, -, answered⟩ := pays_out_joins presents hVD facts plain once
+  exact ⟨c1, ran, mem, inv, mem', presents, accepted, fun key free => ran_untouched ran key free, answered⟩
 
 theorem resolved_in {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
     {c : Chain} {source mint vault authority : Pubkey} {s m d a : CpiAccountInfo}
@@ -545,7 +812,10 @@ theorem resolved_in {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pu
       memReadPubkey mem m₂.pubkeyPtr = vault ∧ memReadPubkey mem m₃.pubkeyPtr = authority)
     (count : inv.metasLen = 4) (pointer : inv.metasPtr ≠ 0) (sm : source ≠ mint) (sv : source ≠ vault)
     (mv : mint ≠ vault) (sa : source ≠ authority) (ma : mint ≠ authority) (va : vault ≠ authority) :
-    ∃ r q, resolveDefaultCpiInfos mem inv = some [s, r, d, q] ∧ memReadPubkey mem q.keyPtr = authority := by
+    ∃ r q, resolveDefaultCpiInfos mem inv = some [s, r, d, q] ∧ memReadPubkey mem q.keyPtr = authority ∧
+      (∀ i, cpiCalleeIsSigner mem inv i q = cpiCalleeIsSigner mem inv i a) ∧
+      ∃ infoPtr keyPtr, r = { m with infoPtr := infoPtr, keyPtr := keyPtr } ∧
+        memReadBytes mem keyPtr 32 = memReadBytes mem m.keyPtr 32 := by
   obtain ⟨m₀, m₁, m₂, m₃, decoded, k₀, k₁, k₂, k₃⟩ := metas
   obtain ⟨ks, km, kd, ka⟩ := keys
   have eq (p q : UInt64) (u v : Pubkey) (hp : memReadPubkey mem p = u) (hq : memReadPubkey mem q = v) :
@@ -577,18 +847,19 @@ theorem resolved_in {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pu
     simp only [infos, List.find?_cons, eq _ _ _ _ ks k₃, eq _ _ _ _ km k₃, eq _ _ _ _ kd k₃, eq _ _ _ _ ka k₃,
       decide_true, decide_eq_false sa, decide_eq_false ma, decide_eq_false va]
   obtain ⟨r₃, taken3, run3⟩ := resolveCpiMetaInfos_cons_taken (ms := []) (slots := inv.callerSlots) found3 rfl
-  obtain ⟨key3, -⟩ := taken3.signs (at_.records a (by simp [infos])) (bytes _ a.keyPtr authority k₃ ka)
+  obtain ⟨key3, signs3⟩ := taken3.signs (at_.records a (by simp [infos])) (bytes _ a.keyPtr authority k₃ ka)
   have keyQ : memReadPubkey mem r₃.keyPtr = authority := by
     refine pubkeyToBytes_injective ?_
     rw [← memReadBytes_32_eq_pubkeyToBytes_mem, key3, memReadBytes_32_eq_pubkeyToBytes_mem, ka]
   obtain ⟨r₂, taken2, run2⟩ := resolveCpiMetaInfos_cons_taken found2 run3
   have is2 : r₂ = d := taken2.eq_of_noProgramRecord third
   rw [is2] at run2
-  obtain ⟨r₁, -, run1⟩ := resolveCpiMetaInfos_cons_taken found1 run2
+  obtain ⟨r₁, taken1, run1⟩ := resolveCpiMetaInfos_cons_taken found1 run2
   obtain ⟨r₀, taken0, run0⟩ := resolveCpiMetaInfos_cons_taken found0 run1
   have is0 : r₀ = s := taken0.eq_of_noProgramRecord first
   rw [is0] at run0
-  refine ⟨r₁, r₃, ?_, keyQ⟩
+  refine ⟨r₁, r₃, ?_, keyQ, signs3,
+    taken1.of_records (at_.records m (by simp [infos])) (bytes _ m.keyPtr mint k₁ km)⟩
   unfold resolveDefaultCpiInfos
   rw [decoded, count]
   have no : (((4 : UInt64) != 0 && inv.metasPtr == 0) || decide ((4 : UInt64) > 255)) = false := by
@@ -691,7 +962,7 @@ theorem pays_in_agrees {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : 
     unfold cpiCalleeIsWritable at writeSrc
     rw [zero] at writeSrc
     simp at writeSrc
-  obtain ⟨r, q, resolved, keyQ⟩ := resolved_in presents infos ⟨sAt.key, mAt.key, dAt.key, aAt.key⟩
+  obtain ⟨r, q, resolved, keyQ, -, -⟩ := resolved_in presents infos ⟨sAt.key, mAt.key, dAt.key, aAt.key⟩
     ⟨m₀, m₁, m₂, m₃, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1.1,
       pubkey_of_bytes metas.2.2.2.1⟩ count pointer hSM hSV hMV hSA hMA hVA
 
@@ -858,12 +1129,10 @@ theorem pays_in_after_call {c c2 : Chain} {source mint vault authority : Pubkey}
     ∃ c1 : Chain,
       TokenRan 153 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysIn source mint vault authority)
         c c1 ∧
-      LeanSVM.Verify.CpiAccountSnapshot.of (c2.acctOrEmpty source) =
-        LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty source) ∧
-      LeanSVM.Verify.CpiAccountSnapshot.of (c2.acctOrEmpty vault) =
-        LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty vault) ∧
+      (∀ key : Pubkey, LeanSVM.Verify.CpiAccountSnapshot.of (c2.acctOrEmpty key) =
+        LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty key)) ∧
       Transferred c c2 mint source vault authority amt := by
-  obtain ⟨mem, inv, mem', shown, run, -, answered⟩ := called
+  obtain ⟨mem, inv, mem', shown, run, others, answered⟩ := called
   obtain ⟨c1, ran, lengths, returned⟩ := pays_in_agrees shown run hSV hSA hMA hVA facts plain sizeA notMs
   have len : inv.infos.length = 4 := by
     have h := congrArg List.length shown.infos
@@ -875,12 +1144,251 @@ theorem pays_in_after_call {c c2 : Chain} {source mint vault authority : Pubkey}
   have lt2 : 2 < inv.infos.length := by omega
   have h0 := List.getElem?_eq_getElem lt0
   have h2 := List.getElem?_eq_getElem lt2
-  refine ⟨c1, ran, ?_, ?_,
+  have atSource := (answered 0 (source, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).trans
+    (returned 0 (source, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).symm
+  have atVault := (answered 2 (vault, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).trans
+    (returned 2 (vault, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).symm
+  refine ⟨c1, ran, fun key => ?_,
     Bytes.CalleeHis.pays_in_answered shown hSV hSA hMA hVA facts (Or.inl plain) sizeA notMs ran lengths returned
       answered⟩
-  · exact (answered 0 (source, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).trans
-      (returned 0 (source, true, false) _ rfl h0 rfl facts.srcOwner (lengths 0 _ h0)).symm
-  · exact (answered 2 (vault, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).trans
-      (returned 2 (vault, true, false) _ rfl h2 rfl facts.dstOwner (lengths 2 _ h2)).symm
+  by_cases hs : key = source
+  · rw [hs]
+    exact atSource
+  by_cases hv : key = vault
+  · rw [hv]
+    exact atVault
+  have free : ∀ signer, (key, true, signer) ∉ paysIn source mint vault authority := by
+    intro signer member
+    have listed : (key, true, signer) ∈
+        [(source, true, false), (mint, false, false), (vault, true, false), (authority, false, true)] := member
+    rcases List.mem_cons.mp listed with h | listed
+    · exact hs (congrArg Prod.fst h)
+    rcases List.mem_cons.mp listed with h | listed
+    · exact absurd (show true = false from congrArg (·.2.1) h) (by decide)
+    rcases List.mem_cons.mp listed with h | listed
+    · exact hv (congrArg Prod.fst h)
+    rcases List.mem_cons.mp listed with h | listed
+    · exact absurd (show true = false from congrArg (·.2.1) h) (by decide)
+    · exact absurd listed List.not_mem_nil
+  rw [others key free, ran_untouched ran key free]
+
+theorem pays_in_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysIn source mint vault authority) c)
+    (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
+    (facts : SplTransferFacts (c.acctOrEmpty source) (c.acctOrEmpty mint) (c.acctOrEmpty vault) mint authority
+      amt dec) :
+    ∃ mem' : UInt64 → UInt8, defaultCpiHandler mem inv = (0, mem') := by
+  have hSM : source ≠ mint := Bytes.Ran.keys_differ facts.srcSize facts.mintSize (by decide)
+  have hMV : mint ≠ vault := Bytes.Ran.keys_differ facts.mintSize facts.dstSize (by decide)
+
+  have len : inv.infos.length = 4 := by
+    have h := congrArg List.length presents.infos
+    first
+      | (rw [List.length_map, List.length_map] at h; exact h)
+      | (simp only [List.length_map] at h; exact h)
+      | (simp [paysIn] at h; omega)
+  obtain ⟨s, m, d, a, infos⟩ := four_of_length inv.infos len
+  have shots := presents.infos
+  rw [infos] at shots
+  simp only [paysIn, List.map_cons, List.map_nil, List.cons.injEq, and_true] at shots
+  have sAt : Of mem s c source := of_snapshot shots.1
+  have mAt : Of mem m c mint := of_snapshot shots.2.1
+  have dAt : Of mem d c vault := of_snapshot shots.2.2.1
+  have aAt : Of mem a c authority := of_snapshot shots.2.2.2
+
+  have length : inv.dataLen.toNat = 10 := by
+    have h := congrArg List.length presents.data
+    rw [bytes_length] at h
+    exact h.trans (data_length amt dec)
+  have bytes := presents.data
+  rw [length] at bytes
+  change mem inv.dataPtr :: memReadBytes mem (inv.dataPtr + 1) 9 =
+    12 :: (LeanSVM.Verify.u64ToLeBytes amt ++ [dec]) at bytes
+  injection bytes with op rest
+  have last : memReadBytes mem (inv.dataPtr + 1) 9 =
+      memReadBytes mem (inv.dataPtr + 1) 8 ++ [mem (inv.dataPtr + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1)] := rfl
+  rw [last] at rest
+  have first8 : memReadBytes mem (inv.dataPtr + 1) 8 = LeanSVM.Verify.u64ToLeBytes amt :=
+    (List.append_inj' rest rfl).1
+  have value : memReadU64 mem (inv.dataPtr + 1) = amt := by
+    rw [memReadBytes_8_eq_u64ToLeBytes] at first8
+    have both : pubkeyToBytes ⟨memReadU64 mem (inv.dataPtr + 1), 0, 0, 0⟩ = pubkeyToBytes ⟨amt, 0, 0, 0⟩ := by
+      unfold pubkeyToBytes
+      dsimp only
+      rw [first8]
+    exact congrArg Pubkey.w0 (pubkeyToBytes_injective both)
+  have program : memReadPubkey mem inv.progKeyPtr = splTokenProgId := pubkey_of_bytes presents.program
+  have token : isSplTokenV1Inv mem inv :=
+    ⟨congrArg Pubkey.w0 program, congrArg Pubkey.w1 program, congrArg Pubkey.w2 program,
+      congrArg Pubkey.w3 program⟩
+  have long : inv.dataLen ≥ 10 := UInt64.le_iff_toNat_le.mpr (by
+    rw [length]
+    decide)
+
+  have metas := presents.metas
+  have metasLen : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length = 4 := by
+    have h := congrArg List.length metas
+    first
+      | (rw [List.length_map, List.length_map] at h; exact h)
+      | (simp only [List.length_map] at h; exact h)
+      | (simp [paysIn] at h; omega)
+  obtain ⟨m₀, m₁, m₂, m₃, e⟩ := four_of_length _ metasLen
+  rw [e] at metas
+  simp only [paysIn, List.map_cons, List.map_nil, List.cons.injEq, Prod.mk.injEq, and_true] at metas
+  have count : inv.metasLen = 4 := by
+    have size : ∀ (n : Nat) (p : UInt64), (decodeCpiMetas mem p n).length = n := fun n => by
+      induction n with
+      | zero => exact fun _ => rfl
+      | succ n ih => exact fun p => congrArg (· + 1) (ih (p + 16))
+    have h := size inv.metasLen.toNat inv.metasPtr
+    rw [e] at h
+    exact UInt64.toNat_inj.mp h.symm
+  have writeSrc : cpiCalleeIsWritable mem inv 0 s = true :=
+    (presents.privileges 0 _ s rfl (by rw [infos]; rfl)).1 rfl
+  have pointer : inv.metasPtr ≠ 0 := fun zero => by
+    unfold cpiCalleeIsWritable at writeSrc
+    rw [zero] at writeSrc
+    simp at writeSrc
+  obtain ⟨r, q, resolved, keyQ, signsQ, infoPtr, keyPtr, rfl, sameKey⟩ := resolved_in presents infos
+    ⟨sAt.key, mAt.key, dAt.key, aAt.key⟩
+    ⟨m₀, m₁, m₂, m₃, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1.1,
+      pubkey_of_bytes metas.2.2.2.1⟩ count pointer hSM hSV hMV hSA hMA hVA
+  have keyR : memReadPubkey mem keyPtr = mint := by
+    have h := sameKey
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem] at h
+    exact (pubkeyToBytes_injective h).trans mAt.key
+
+  have writeDst : cpiCalleeIsWritable mem inv 2 d = true :=
+    (presents.privileges 2 _ d rfl (by rw [infos]; rfl)).1 rfl
+  have signsA : cpiCalleeIsSigner mem inv 3 a = true :=
+    (presents.privileges 3 _ a rfl (by rw [infos]; rfl)).2 rfl
+  have signs : cpiCalleeIsSigner mem inv 3 q = true := (signsQ 3).trans signsA
+  have so : memEq32 mem s.ownerPtr inv.progKeyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [sAt.owner, program, facts.srcOwner])
+  have mo : memEq32 mem m.ownerPtr inv.progKeyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [mAt.owner, program, facts.mintOwner])
+  have do_ : memEq32 mem d.ownerPtr inv.progKeyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [dAt.owner, program, facts.dstOwner])
+  have ss : s.dataLen = 165 := UInt64.toNat_inj.mp (sAt.size.trans facts.srcSize)
+  have ds : d.dataLen = 165 := UInt64.toNat_inj.mp (dAt.size.trans facts.dstSize)
+  have ms : m.dataLen = 82 := UInt64.toNat_inj.mp (mAt.size.trans facts.mintSize)
+  have mintSize := facts.mintSize
+  have mi : mem (m.dataPtr + 45) = 1 := by
+    have h := mAt.bytes.read 45 (by omega)
+    rw [show UInt64.ofNat 45 = (45 : UInt64) from rfl] at h
+    exact h.trans facts.mintInit
+  have nine : mem (inv.dataPtr + 9) = dec := by
+    have h := (List.cons.inj (List.append_inj' rest rfl).2).1
+    have at9 : inv.dataPtr + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = inv.dataPtr + 9 := by
+      first
+        | (simp only [UInt64.add_assoc]; rfl)
+        | (simp only [UInt64.add_assoc])
+        | (simp only [UInt64.add_assoc]; decide)
+    rw [at9] at h
+    exact h
+  have mdec : mem (m.dataPtr + 44) = mem (inv.dataPtr + 9) := by
+    have h := mAt.bytes.read 44 (by omega)
+    rw [show UInt64.ofNat 44 = (44 : UInt64) from rfl] at h
+    rw [nine]
+    exact h.trans facts.mintDecimals
+
+  have srcWords := LeanSVM.Verify.SplTransfer.words sAt facts.srcSize
+  have dstWords := LeanSVM.Verify.SplTransfer.words dAt facts.dstSize
+  have sMember : s ∈ inv.infos := infos ▸ List.mem_cons_self
+  have dMember : d ∈ inv.infos := infos ▸ List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)
+  have keysDiffer : memReadPubkey mem s.keyPtr ≠ memReadPubkey mem d.keyPtr := by
+    rw [sAt.key, dAt.key]
+    exact hSV
+  have ps := presents.placed sMember
+  have pd := presents.placed dMember
+  have between := presents.disjoint sMember dMember keysDiffer
+  have sLen : s.dataLen.toNat = 165 := sAt.size.trans facts.srcSize
+  have dLen : d.dataLen.toNat = 165 := dAt.size.trans facts.dstSize
+  have sHigh := ps.high
+  have dHigh := pd.high
+  have sData := ps.data
+  have dData := pd.data
+  have sixtyFour : (64 : UInt64).toNat = 64 := rfl
+  have eight : (8 : UInt64).toNat = 8 := rfl
+  have srcAt : (s.dataPtr + 64).toNat = s.dataPtr.toNat + 64 := by
+    rw [u64_add_toNat_noWrap (by omega), sixtyFour]
+  have dstAt : (d.dataPtr + 64).toNat = d.dataPtr.toNat + 64 := by
+    rw [u64_add_toNat_noWrap (by omega), sixtyFour]
+  have apart : spansDisjoint (s.dataPtr + 64) 8 (d.dataPtr + 64) 8 := by
+    unfold spansDisjoint
+    omega
+  have srcFits : (s.dataPtr + 64).toNat + 8 ≤ 2 ^ 64 := by omega
+  have dstFits : (d.dataPtr + 64).toNat + 8 ≤ 2 ^ 64 := by omega
+
+  have srcPlain : memReadU32 mem (s.dataPtr + 109) = 0 := srcWords.native.trans facts.srcNative
+  have dstPlain : memReadU32 mem (d.dataPtr + 109) = 0 := dstWords.native.trans facts.dstNative
+  have owns : memEq32 mem (s.dataPtr + 32) q.keyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.owner, keyQ]; exact facts.srcAuthority)
+  have sst : mem (s.dataPtr + 108) = 1 := srcWords.state.trans facts.srcInit
+  have dst_ : mem (d.dataPtr + 108) = 1 := dstWords.state.trans facts.dstInit
+  have smint : memEq32 mem s.dataPtr keyPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.mint, keyR]; exact facts.srcMint)
+  have sdmint : memEq32 mem s.dataPtr d.dataPtr = true :=
+    (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.mint, dstWords.mint, facts.dstMint]; exact facts.srcMint)
+  have bal : (memReadU64 mem (inv.dataPtr + 1)).toNat ≤ (memReadU64 mem (s.dataPtr + 64)).toNat := by
+    rw [value, srcWords.amount]
+    exact facts.debit
+  have unmatched : (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) q.keyPtr) = false := by
+    rcases facts.noMatchingDelegate with no | other
+    · rw [srcWords.delegateOpt, beq_eq_false_iff_ne.mpr no, Bool.false_and]
+    · rw [LeanSVM.Verify.SplTransfer.pubkey_eq srcWords.delegate keyQ, decide_eq_false other, Bool.and_false]
+  have notSelf : memEq32 mem s.keyPtr d.keyPtr = false := by
+    rw [LeanSVM.Verify.SplTransfer.pubkey_eq sAt.key dAt.key]
+    exact decide_eq_false hSV
+  have room : (memReadU64 mem (d.dataPtr + 64)).toNat + (memReadU64 mem (inv.dataPtr + 1)).toNat < 2 ^ 64 := by
+    rw [dstWords.amount, value]
+    exact facts.credit
+  obtain ⟨run, -, -⟩ := defaultCpiHandler_splTransferChecked_succeeds mem inv s
+    { m with infoPtr := infoPtr, keyPtr := keyPtr } d q [] token long op resolved writeSrc writeDst signs so mo do_ ss
+    ds ms mi mdec sst dst_ smint sdmint srcPlain dstPlain owns unmatched notSelf apart srcFits dstFits bal room
+  exact ⟨_, run⟩
+
+theorem pays_in_joins {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysIn source mint vault authority) c)
+    (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
+    (facts : SplTransferFacts (c.acctOrEmpty source) (c.acctOrEmpty mint) (c.acctOrEmpty vault) mint authority
+      amt dec)
+    (plain : (c.acctOrEmpty source).splDelegateOpt = 0)
+    (sizeA : (c.acctOrEmpty authority).data.size ≤ 10485760)
+    (notMs : (c.acctOrEmpty authority).data.size = 355 →
+      (c.acctOrEmpty authority).owner ≠ splTokenProgId ∧ (c.acctOrEmpty authority).owner ≠ splToken2022ProgId) :
+    ∃ (mem' : UInt64 → UInt8) (c1 : Chain), defaultCpiHandler mem inv = (0, mem') ∧
+      TokenRan 153 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysIn source mint vault authority)
+        c c1 ∧
+      (∀ (i : Nat) (info : CpiAccountInfo), inv.infos[i]? = some info →
+        memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen) ∧
+      Answered mem' inv splTokenProgId (paysIn source mint vault authority) c c1 := by
+  obtain ⟨mem', accepted⟩ := pays_in_accepts presents hSV hSA hMA hVA facts
+  obtain ⟨c1, ran, rest⟩ := pays_in_agrees presents accepted hSV hSA hMA hVA facts plain sizeA notMs
+  exact ⟨mem', c1, accepted, ran, rest⟩
+
+theorem pays_in_is_call {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysIn source mint vault authority) c)
+    (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
+    (facts : SplTransferFacts (c.acctOrEmpty source) (c.acctOrEmpty mint) (c.acctOrEmpty vault) mint authority
+      amt dec)
+    (plain : (c.acctOrEmpty source).splDelegateOpt = 0)
+    (sizeA : (c.acctOrEmpty authority).data.size ≤ 10485760)
+    (notMs : (c.acctOrEmpty authority).data.size = 355 →
+      (c.acctOrEmpty authority).owner ≠ splTokenProgId ∧ (c.acctOrEmpty authority).owner ≠ splToken2022ProgId) :
+    ∃ c1 : Chain,
+      TokenRan 153 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysIn source mint vault authority)
+        c c1 ∧
+      AfterCall defaultCpiHandler splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+        (paysIn source mint vault authority) c c1 := by
+  obtain ⟨mem', c1, accepted, ran, -, answered⟩ :=
+    pays_in_joins presents hSV hSA hMA hVA facts plain sizeA notMs
+  exact ⟨c1, ran, mem, inv, mem', presents, accepted, fun key free => ran_untouched ran key free, answered⟩
 
 end Bytes.Agrees
