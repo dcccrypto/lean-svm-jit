@@ -7,7 +7,7 @@ for t in python3 git lake; do
   command -v $t > /dev/null || { echo "$t is not installed (lake comes with elan: https://lean-lang.org/install)"; exit 1; }
 done
 mkdir -p build
-rm -f build/step5.txt build/diff.txt build/join.txt build/mutants.txt build/axioms-model.txt build/axioms-his.txt
+rm -f build/reloc.txt build/step5.txt build/diff.txt build/join.txt build/mutants.txt build/axioms-model.txt build/axioms-his.txt
 build() { # build DIR TARGET LOG
   (cd "$1" && { lake build "$2" > "../build/$3" 2>&1 || { grep -A${ERR_AFTER:-30} "error" "../build/$3" | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 "../build/$3")
 }
@@ -35,6 +35,7 @@ if [ "$GOT" != "$PIN" ]; then
   echo "Another node: RPC_URL=... ./run.sh    The stored copy: OFFLINE=1 ./run.sh"
   exit 1
 fi
+
 
 echo "== 2"
 python3 tool/lift.py build/token.so Transfer transfer 4291 lean 4307,4319,4333 | { grep -v "^  blk" || true; }
@@ -103,7 +104,9 @@ if [ "${HIS:-1}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
   python3 tool/axioms.py build/axioms3.txt Bytes.CalleeHis.pays_out_callee_his Bytes.CalleeHis.pays_in_callee_his \
     Bytes.CalleeHis.metasOf_is_his Bytes.CalleeHis.instrStart_is_his Bytes.CalleeHis.tcData_is_his \
     Bytes.CalleeHis.transferred_of_shown Bytes.CalleeHis.pays_out_answered Bytes.CalleeHis.pays_in_answered \
-    Bytes.CalleeHis.tokenRan_in_his_names | tee build/axioms-his.txt
+    Bytes.CalleeHis.tokenRan_in_his_names Bytes.Returned.written_answers Bytes.Returned.pays_out_returned \
+    Bytes.Returned.pays_in_returned Bytes.ReturnedWitness.presents \
+    Bytes.ReturnedWitness.pays_out_answered_witness | tee build/axioms-his.txt
 fi
 if [ "${1:-}" != "--no-model" ]; then
   echo "== done"
