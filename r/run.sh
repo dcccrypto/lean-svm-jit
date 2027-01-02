@@ -75,6 +75,7 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.Join.pay_out_joins Bytes.Join.serialized_pay Bytes.Join.commit_pay Bytes.Join.pay_specs
   echo "--"
   (cd lean && lake env lean Test3.lean)
+  (cd model && lake env lean JoinTest.lean)
 
   echo "== 8"
   (cd lean && bash ../tool/mutants.sh specs)

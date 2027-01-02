@@ -35,6 +35,17 @@ s/def delegatePath (inp : ByteArray) : Res := signed inp (delegateSpend (amount 
 s/else if rd .b1 inp 168 = 1 ∧ key inp 172 = key inp 16 then delegatePath inp/else if rd .b1 inp 168 = 1 ∧ key inp 172 = key inp 128 then delegatePath inp/
 LIST
 else
+run Join.lean <<'LIST'
+s/  \[⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kS, wA⟩\]/  [⟨kS, true⟩, ⟨kM, true⟩, ⟨kD, true⟩, ⟨kS, wA⟩]/
+s/(hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD)/(hSM : kS ≠ kM) (hSD : kS = kS) (hMD : kM ≠ kD)/
+s/(tag : byteArrayRead ix 0 = 12)/(tag : byteArrayRead ix 0 = 3)/
+s/  covered : byteArrayRead aS.data 109 = 1 → aS.splAmount.toNat ≤ aS.lamports.toNat/  covered : byteArrayRead aS.data 109 = 1 → True/
+s/(∃ d, viewS o = .ok 0 d ∧ ∀ sPost : SvmState,/(∃ d, viewS o = .ok 1 d ∧ ∀ sPost : SvmState,/
+s/          (∀ i, i < 31488 + ix.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →/          True →/
+s/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD)/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20944) eD)/
+s/(F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt)/(F : Frame m stk x10 fp) (hc : (217 : Int) ≤ cu.toInt)/
+s/    (sizeD : (c.acctOrEmpty kD).data.size = 165)$/    (sizeD : 165 ≤ (c.acctOrEmpty kD).data.size)/
+LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/
 s/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 16 ∈ signers)/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 128 ∈ signers)/

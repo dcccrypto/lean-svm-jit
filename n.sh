@@ -106,6 +106,34 @@ open("model/P5.lean", "w").write(head + "theorem use" + binders + """
 PY
 expect_fail N10 bash -c "cd model && lake env lean N10.lean"
 expect_pass P5 bash -c "cd model && lake env lean P5.lean"
+expect_pass P9 bash -c "cd model && lake env lean JoinTest.lean"
+sed 's/^  (10504 ≤ i && i < 10512) || (20928 ≤ i && i < 20936) || (31432 ≤ i && i < 31440)$/  false/' model/JoinTest.lean > model/N16.lean
+cmp -s model/N16.lean model/JoinTest.lean && { echo "N16: no change made"; bad=1; }
+expect_fail N16 bash -c "cd model && lake env lean N16.lean"
+sed 's/let signers := if inp.get! 9 != 0 then \[aS.key\] else \[\]/let signers : List Pubkey := []/' model/JoinTest.lean > model/N17.lean
+cmp -s model/N17.lean model/JoinTest.lean && { echo "N17: no change made"; bad=1; }
+expect_fail N17 bash -c "cd model && lake env lean N17.lean"
+python3 - <<'PY'
+s = open("model/Join.lean").read()
+i = s.index("theorem pay_out_joins"); j = s.index("    ∃ prog o,", i)
+binders = s[i + len("theorem pay_out_joins"):j].rstrip().rstrip(":")
+head = s[:s.index("namespace Bytes.Join")].split("open LeanSvmJit", 1)[1]
+open("model/P10.lean", "w").write("import Join\nopen LeanSvmJit" + head + "open Bytes.Join\ntheorem use" + binders + """
+    (d : ByteArray) (hok : transferCheckedSelfSpec (payRegion c kS kM kD wA signers ix) = .ok 0 d)
+    (sPost : SvmState) (hpost : ∀ i, i < 31488 + ix.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i)
+    (k : Pubkey) :
+    TokenProgramRule c.acctOrEmpty rentMin signers (c.acctOrEmpty k)
+      ((commitIx c (payMetas kS kM kD wA) signers sPost).accts k) := by
+  obtain ⟨p, o, _, _, _, hv, h⟩ := pay_out_joins sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c kS kM kD wA
+    signers ix rentMin hSM hSD hMD sizeS sizeM sizeD ix0 ixSmall tag I L F hc
+  rw [hv, hok] at h
+  rcases h with ⟨code, custom, e⟩ | ⟨d', e, h⟩
+  · cases e
+  · cases e
+    exact h sPost hpost k
+""")
+PY
+expect_pass P10 bash -c "cd model && lake env lean P10.lean"
 printf "'A.b' depends on axioms: [propext, Evil.table_ok._native.native_decide.ax_1_1]\n" > n.txt
 expect_fail N11 python3 tool/axioms.py n.txt A.b
 expect_pass P6 python3 tool/reasons.py build/diff.txt model/DIFFERENCES.md

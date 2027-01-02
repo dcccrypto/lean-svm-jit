@@ -1,0 +1,101 @@
+import Join
+import Bytes.Check
+
+open LeanSvmJit.Sbpf Bytes Bytes.Rule Bytes.Join Bytes.TransferCheckedSelf
+open LeanSVM (ACC_MEM_LO SvmState)
+open LeanSVM.Verify (ChainAcct Pubkey Chain commitIx serializeTx splTokenProgId)
+
+namespace Bytes.JoinTest
+
+def acctAt (inp : ByteArray) (o len : Nat) : ChainAcct :=
+  { key := pk inp (o + 8), owner := pk inp (o + 40), lamports := rd .b8 inp (o + 72),
+    data := inp.extract (o + 88) (o + 88 + len), executable := false }
+
+def chain3 (a1 a2 a3 : ChainAcct) : Chain :=
+  { accts := fun k => if k == a1.key then some a1 else if k == a2.key then some a2
+      else if k == a3.key then some a3 else none
+    keysConsistent := by
+      intro k a h
+      try dsimp only at h
+      split at h
+      · rename_i e; cases h; exact (eq_of_beq e).symm
+      · split at h
+        · rename_i e; cases h; exact (eq_of_beq e).symm
+        · split at h
+          · rename_i e; cases h; exact (eq_of_beq e).symm
+          · cases h }
+
+def canon (inp : ByteArray) : Bool :=
+  guardB inp && inp.get! 10 == 1 && inp.get! 10514 == 0 && inp.get! 20938 == 1 &&
+  decide (inp.get! 9 ≤ 1) && inp.get! 10513 == 0 && inp.get! 20937 == 0 &&
+  inp.get! 11 == 0 && inp.get! 10515 == 0 && inp.get! 20939 == 0 &&
+  pk inp 16 != pk inp 10520 && pk inp 16 != pk inp 20944 && pk inp 10520 != pk inp 20944
+
+def rentPlace (i : Nat) : Bool :=
+  (10504 ≤ i && i < 10512) || (20928 ≤ i && i < 20936) || (31432 ≤ i && i < 31440)
+
+def withRegion (s : SvmState) (d : ByteArray) : SvmState :=
+  { s with mem := fun a =>
+      if ACC_MEM_LO ≤ a && (a - ACC_MEM_LO).toNat < d.size then d.get! (a - ACC_MEM_LO).toNat else 0 }
+
+def outcome (b : ByteArray) : Res :=
+  let m := Check.mem0 b
+  viewS (blk225 m b 200000 m.stack.data 4096 0 0 0 0 0 0 0 0 0 0x200001000)
+
+def run (file : String) (limit : Nat) : IO Unit := do
+  let lines ← IO.FS.lines file
+  let mut nCanon := 0
+  let mut nRun := 0
+  let mut nRet := 0
+  let mut bad : Array String := #[]
+  for l in lines do
+    match l.splitOn "|" with
+    | [name, hex, _, _, _] =>
+      let inp := hexBytes hex
+      if canon inp then
+        nCanon := nCanon + 1
+        if nRun < limit then
+          nRun := nRun + 1
+          let aS := acctAt inp 8 165
+          let aM := acctAt inp 10512 82
+          let aD := acctAt inp 20936 165
+          let c := chain3 aS aM aD
+          let signers := if inp.get! 9 != 0 then [aS.key] else []
+          let ix := inp.extract 31456 (31456 + (rd .b8 inp 31448).toNat)
+          let r := payRegion c aS.key aM.key aD.key false signers ix
+          let places := List.range inp.size
+          let same := r.size == inp.size && places.all (fun i => rentPlace i || r.get! i == inp.get! i)
+          let zero := places.all (fun i => !rentPlace i || r.get! i == 0)
+          let o1 := outcome r
+          let agree :=
+            match o1, outcome inp with
+            | .ok r1 d1, .ok r2 d2 => r1 == r2 && places.all (fun i => rentPlace i || d1.get! i == d2.get! i)
+            | .err a b, .err a' b' => a == a' && b == b'
+            | _, _ => false
+          let spec := Check.sameRes o1 (transferCheckedSelfSpec r)
+          let back :=
+            match o1 with
+            | .ok _ d =>
+              let s := serializeTx c (payMetas aS.key aM.key aD.key false) signers ix splTokenProgId
+              let c' := commitIx c (payMetas aS.key aM.key aD.key false) signers (withRegion s d)
+              (match c'.accts aS.key, c'.accts aD.key, c'.accts aM.key with
+               | some bS, some bD, some bM =>
+                 bS.data.data == (d.extract 96 261).data && bS.lamports == rd .b8 d 80 && bS.owner == pk d 48 &&
+                 bD.data.data == (d.extract 21024 21189).data && bD.lamports == rd .b8 d 21008 &&
+                 bD.owner == pk d 20976 && bM.data.data == aM.data.data && bM.lamports == aM.lamports &&
+                 bM.owner == aM.owner
+               | _, _, _ => false)
+            | _ => true
+          match o1 with
+          | .ok _ _ => nRet := nRet + 1
+          | _ => pure ()
+          if !(same && zero && agree && spec && back) then
+            bad := bad.push s!"{name}({same} {zero} {agree} {spec} {back})"
+    | _ => bad := bad.push "(a line that is no case)"
+  IO.println s!"J: {lines.size} {nCanon} {nRun} {nRet} {bad.size} {bad}"
+  unless bad.isEmpty do throw (IO.userError s!"J: {bad.size}")
+  unless nRet > 0 && nRun > nRet do throw (IO.userError "J: empty")
+
+end Bytes.JoinTest
+
+#eval Bytes.JoinTest.run "../lean/cases3.txt" 48
