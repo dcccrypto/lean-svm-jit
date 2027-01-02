@@ -8,7 +8,8 @@ TABLE ={"Bytes.Transfer.table_ok._native.native_decide.ax_1_1":"Transfer",
 WITNESS ={"Bytes.Witness.transfer_witness","Bytes.Witness.field_witness","Bytes.Witness.pay_out_witness",
 "Bytes.Witness.pay_out_works_witness","Bytes.Witness.four_accounts_works_witness",
 "Bytes.CalleeWitness.pays_out_callee_witness","Bytes.CalleeWitness.pays_in_callee_witness",
-"Bytes.ReturnedWitness.presents","Bytes.ReturnedWitness.pays_out_answered_witness"}
+"Bytes.ReturnedWitness.presents","Bytes.ReturnedWitness.pays_out_answered_witness",
+"Bytes.ReturnedWitnessIn.presents","Bytes.ReturnedWitnessIn.pays_in_answered_witness"}
 found ,bad ={},[]
 for m in re .finditer (r"'([^']+)' depends on axioms: \[([^\]]*)\]",text ):
     found [m .group (1 )]=[a .strip ()for a in m .group (2 ).split (",")if a .strip ()]
@@ -18,12 +19,12 @@ for name in sys .argv [2 :]:
     if name not in found :
         bad .append (f"{name }: not printed");continue 
     ax =found [name ]
-    own =[a for a in ax if name in WITNESS and a .startswith (("Bytes.Witness.","Bytes.CalleeWitness.","Bytes.ReturnedWitness."))
+    own =[a for a in ax if name in WITNESS and a .startswith (("Bytes.Witness.","Bytes.CalleeWitness.","Bytes.ReturnedWitness.","Bytes.ReturnedWitnessIn."))
     and "._native.native_decide."in a ]
     other =[a for a in ax if a not in STD and a not in TABLE and a not in own ]
     nd =[TABLE [a ]for a in ax if a in TABLE ]
     print (f"  {name }: {len ([a for a in ax if a in STD ])} standard"+(f" + native_decide for {', '.join (nd )}'s instruction table"if nd else "")
-    +(f" + {len (own )} native_decide in model/Witness.lean, model/CalleeWitness.lean and model/ReturnedWitness.lean (closed facts about their two chains and the caller's memory)"if own else ""))
+    +(f" + {len (own )} native_decide in model/Witness.lean, model/CalleeWitness.lean and model/ReturnedWitness.lean (closed facts about their two chains and the two memories of a caller)"if own else ""))
     if other :bad .append (f"{name }: {other }")
 if bad :
     print ("NOT ACCEPTED:","; ".join (bad ));sys .exit (1 )

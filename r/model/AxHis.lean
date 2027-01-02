@@ -15,3 +15,5 @@ import ReturnedWitness
 #print axioms Bytes.Returned.pays_in_returned
 #print axioms Bytes.ReturnedWitness.presents
 #print axioms Bytes.ReturnedWitness.pays_out_answered_witness
+#print axioms Bytes.ReturnedWitnessIn.presents
+#print axioms Bytes.ReturnedWitnessIn.pays_in_answered_witness
