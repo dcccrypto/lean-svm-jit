@@ -7,6 +7,7 @@ for t in python3 git lake; do
   command -v $t > /dev/null || { echo "$t is not installed (lake comes with elan: https://lean-lang.org/install)"; exit 1; }
 done
 mkdir -p build
+rm -f build/step5.txt build/diff.txt build/join.txt build/mutants.txt build/axioms-model.txt
 build() { # build DIR TARGET LOG
   (cd "$1" && { lake build "$2" > "../build/$3" 2>&1 || { grep -A${ERR_AFTER:-30} "error" "../build/$3" | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 "../build/$3")
 }
@@ -56,7 +57,7 @@ echo "== 5"
 python3 tool/make_cases.py build/token.so lean/cases.txt 300
 python3 tool/make_cases.py build/token.so lean/cases2.txt 300 checked
 python3 tool/make_cases.py build/token.so lean/cases3.txt 300 self
-(cd lean && lake env lean Test.lean && lake env lean Test2.lean && lake env lean Test4.lean)
+(cd lean && lake env lean Test.lean && lake env lean Test2.lean && lake env lean Test4.lean) | tee build/step5.txt
 
 if [ "${1:-}" != "--no-model" ]; then
   echo "== 6"
@@ -74,15 +75,14 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.RuleSelf.token_rule_of_spec Bytes.RuleSelf.hyps_of_invariant Bytes.TransferCheckedSelf.spec_ends \
     Bytes.Join.pay_out_joins Bytes.Join.serialized_pay Bytes.Join.commit_pay Bytes.Join.pay_specs \
     Bytes.JoinFour.four_accounts_join Bytes.JoinFour.serialized_four Bytes.JoinFour.commit_four Bytes.JoinFour.four_specs \
-    Bytes.Field.four_accounts_field Bytes.Field.pay_out_field Bytes.Field.after_agree Bytes.Witness.transfer_witness
+    Bytes.Field.four_accounts_field Bytes.Field.pay_out_field Bytes.Field.after_agree Bytes.Field.step_of_rule \
+    Bytes.Witness.transfer_witness Bytes.Witness.field_witness | tee build/axioms-model.txt
   echo "--"
   (cd lean && lake env lean Test3.lean)
-  (cd model && lake env lean JoinTest.lean)
-  (cd model && lake env lean JoinFourTest.lean)
+  (cd model && lake env lean JoinTest.lean && lake env lean JoinFourTest.lean) | tee build/join.txt
 
   echo "== 8"
-  (cd lean && bash ../tool/mutants.sh specs)
-  (cd model && bash ../tool/mutants.sh rule)
+  { (cd lean && bash ../tool/mutants.sh specs) && (cd model && bash ../tool/mutants.sh rule); } | tee build/mutants.txt
 fi
 
 

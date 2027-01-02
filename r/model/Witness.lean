@@ -2,8 +2,10 @@ import Field
 import Bytes.Check
 
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.TransferChecked Bytes.Rule Bytes.Join Bytes.JoinFour Bytes.Field
-open LeanSVM (ACC_MEM_LO SvmState)
-open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead splTokenProgId TokenProgramRule Chain serializeTx commitIx)
+open LeanSVM (ACC_MEM_LO SvmState rentExemptMinBalance)
+open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead splTokenProgId TokenProgramRule Chain serializeTx commitIx
+  CompiledIx SolanaMessage toTxAccMetas msgSigners SanitizedTx Ed25519Verifier Ed25519CryptoAssumptions
+  ExternalSignersValid ChainDataBounded)
 
 namespace Bytes.Witness
 
@@ -101,6 +103,86 @@ theorem transfer_witness (sys : SyscallHandler) (rentMin : Nat) :
     exact h
       (after (serializeTx chain (fourMetas kSrc kMint kDst kPayer false true) [kPayer] ixData splTokenProgId) d
         41826)
-      (fun i hi => after_agree _ d 41826 (by omega) i (by omega))
+      (fun i hi => after_agree _ d 41826 (by decide) i (Nat.lt_of_lt_of_eq hi hN))
+
+def wIx : CompiledIx := { programIdIdx := 4, acctIdxs := [1, 3, 2, 0], data := ixData }
+
+def wMsg : SolanaMessage :=
+  { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUn := 2
+    accountKeys := [kPayer, kSrc, kDst, kMint, splTokenProgId]
+    instructions := [wIx] }
+
+abbrev wVerify : Ed25519Verifier := fun _ _ _ => True
+
+theorem w_metas : toTxAccMetas wMsg wIx = fourMetas kSrc kMint kDst kPayer false true := by
+  first
+    | rfl
+    | decide
+
+theorem w_crypto : Ed25519CryptoAssumptions wVerify (fun _ => False) (fun _ => True) :=
+  ⟨fun _ _ _ h => False.elim h, fun _ _ _ h _ => h trivial⟩
+
+theorem w_bounded : ChainDataBounded chain := by
+  intro k a h
+  have h' : (if k == aSrc.key then some aSrc else if k == aMint.key then some aMint
+      else if k == aDst.key then some aDst else if k == aPayer.key then some aPayer else none) = some a := h
+  split at h'
+  · cases h'; native_decide
+  · split at h'
+    · cases h'; native_decide
+    · split at h'
+      · cases h'; native_decide
+      · split at h'
+        · cases h'; native_decide
+        · cases h'
+
+theorem w_sanitized : SanitizedTx wVerify ByteArray.empty chain wMsg [ByteArray.empty] where
+  keysNodup := by decide
+  keysBounded := by decide
+  numSigsLeKeys := by decide
+  roSignedLeSigs := by decide
+  roUnLeUn := by decide
+  sigsLenEq := rfl
+  sigsValid := fun _ _ => trivial
+  ixsValid := by
+    intro ix h
+    have e : ix = wIx := List.mem_singleton.mp h
+    subst e
+    exact ⟨by decide, by decide, by decide, by decide⟩
+  chainDataBound := w_bounded
+
+theorem field_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
+    ∃ prog o d, load elf = .ok prog ∧
+      Reaches prog sys (mkSt 0 0x400000000 0 0 0 0 0 0 0 0 0x200001000 225 200000 #[] (Check.mem0 input)) o ∧
+      view o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 255 ∧
+      ∃ signers : List Pubkey,
+        ExternalSignersValid (fun _ => False) isProgPda (fun _ => True) signers ∧
+        (∀ k, TokenProgramRule chain.acctOrEmpty (rentExemptMinBalance chain.rent 165) signers
+          (chain.acctOrEmpty k)
+          ((commitIx chain (toTxAccMetas wMsg wIx) (msgSigners wMsg)
+            (after (serializeTx chain (toTxAccMetas wMsg wIx) (msgSigners wMsg) wIx.data splTokenProgId) d
+              (padOf (chain.acctOrEmpty kPayer).data.size + 41816 + wIx.data.size))).accts k)) := by
+  have hk : isRet (transferCheckedSpec input) = true := by native_decide
+  obtain ⟨p, o, hp, _, hr, hv, h⟩ :=
+    four_accounts_field sys (Check.mem0 input) 200000 (Check.mem0 input).stack.data 4096 0 0 0 0 0 0 0 0 0
+      0x200001000 (isProgPda := isProgPda) chain wMsg [ByteArray.empty] wIx w_sanitized w_crypto
+      (List.Mem.head _) kSrc kMint kDst kPayer false true w_metas
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by native_decide) (by native_decide) (by native_decide)
+      (by native_decide) (by native_decide)
+      ⟨by native_decide, by native_decide, by native_decide, by native_decide⟩
+      (layout0 input) (frame0 input) (by native_decide)
+  rcases h with ⟨code, custom, hE⟩ | ⟨d, hd, h⟩
+  · have e : transferCheckedSpec input = .err code custom := hv.symm.trans hE
+    rw [e] at hk
+    have hk' : false = true := hk
+    cases hk'
+  · have e : transferCheckedSpec input = .ok 0 d := hv.symm.trans hd
+    rw [e] at hk
+    have hk' : (rd .b8 d 160 == 750 && rd .b8 d 21088 == 255) = true := hk
+    have hk2 : (rd .b8 d 160 == 750) = true ∧ (rd .b8 d 21088 == 255) = true := by
+      rw [Bool.and_eq_true] at hk'
+      exact hk'
+    exact ⟨p, o, d, hp, hr, hd, eq_of_beq hk2.1, eq_of_beq hk2.2, h⟩
 
 end Bytes.Witness

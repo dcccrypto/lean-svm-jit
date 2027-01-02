@@ -188,7 +188,7 @@ printf "'A.b' depends on axioms: [propext, Evil.table_ok._native.native_decide.a
 expect_fail N11 python3 tool/axioms.py n.txt A.b
 printf "'A.b' depends on axioms: [propext, Bytes.Witness.transfer_witness._native.native_decide.ax_1_1]\n" > n.txt
 expect_fail N22 python3 tool/axioms.py n.txt A.b
-printf "'Bytes.Witness.transfer_witness' depends on axioms: [propext, Bytes.Witness.transfer_witness._native.native_decide.ax_1_1, Bytes.Witness.other._native.native_decide.ax_1_1]\n" > n.txt
+printf "'Bytes.Witness.transfer_witness' depends on axioms: [propext, Bytes.Witness.transfer_witness._native.native_decide.ax_1_1, Evil.x._native.native_decide.ax_1_1]\n" > n.txt
 expect_fail N23 python3 tool/axioms.py n.txt Bytes.Witness.transfer_witness
 expect_pass P6 python3 tool/reasons.py build/diff.txt model/DIFFERENCES.md
 python3 - <<'PY'

@@ -29,3 +29,5 @@ import Witness
 #print axioms Bytes.Field.pay_out_field
 #print axioms Bytes.Field.after_agree
 #print axioms Bytes.Witness.transfer_witness
+#print axioms Bytes.Field.step_of_rule
+#print axioms Bytes.Witness.field_witness
