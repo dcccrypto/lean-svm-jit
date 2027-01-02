@@ -4,6 +4,7 @@ import Join
 import JoinFour
 import Field
 import Witness
+import Works
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -32,3 +33,7 @@ import Witness
 #print axioms Bytes.Field.step_of_rule
 #print axioms Bytes.Witness.field_witness
 #print axioms Bytes.Witness.pay_out_witness
+#print axioms Bytes.Join.serialized_pay_both
+#print axioms Bytes.Works.pay_out_works
+#print axioms Bytes.Works.region_accepts
+#print axioms Bytes.Works.paid_of_region
