@@ -108,7 +108,7 @@ theorem transfer_witness (sys : SyscallHandler) (rentMin : Nat) :
 def wIx : CompiledIx := { programIdIdx := 4, acctIdxs := [1, 3, 2, 0], data := ixData }
 
 def wMsg : SolanaMessage :=
-  { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUn := 2,
+  { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUnsigned := 2,
     accountKeys := [kPayer, kSrc, kDst, kMint, splTokenProgId],
     instructions := [wIx] }
 
@@ -148,7 +148,7 @@ theorem w_sanitized : SanitizedTx wVerify ByteArray.empty chain wMsg [ByteArray.
   keysBounded := by decide
   numSigsLeKeys := by decide
   roSignedLeSigs := by decide
-  roUnLeUn := by decide
+  roUnsignedLeUn := by decide
   sigsLenEq := rfl
   sigsValid := fun _ _ => trivial
   ixsValid := by
