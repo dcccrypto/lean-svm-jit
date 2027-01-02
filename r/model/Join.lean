@@ -98,8 +98,8 @@ theorem byte_one (x : UInt8) (h : x.toUInt64 = 1) : x = 1 := by
   rw [UInt8.toNat_toUInt64] at h'
   exact h'
 
-def payMetas (kS kM kD : Pubkey) (wA : Bool) : List TxAccMeta :=
-  [⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kS, wA⟩]
+def payMetas (kS kM kD : Pubkey) (wM wA : Bool) : List TxAccMeta :=
+  [⟨kS, true⟩, ⟨kM, wM⟩, ⟨kD, true⟩, ⟨kS, wA⟩]
 
 def full (c : Chain) (all : List TxAccMeta) (signers : List Pubkey) (k : Pubkey) : SerializedAccSpec :=
   { isDup := false
@@ -112,9 +112,9 @@ def full (c : Chain) (all : List TxAccMeta) (signers : List Pubkey) (k : Pubkey)
     lamports := (c.acctOrEmpty k).lamports
     dataLen := UInt64.ofNat (c.acctOrEmpty k).data.size }
 
-def paySpecs (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey) : List SerializedAccSpec :=
-  [full c (payMetas kS kM kD wA) signers kS, full c (payMetas kS kM kD wA) signers kM,
-    full c (payMetas kS kM kD wA) signers kD, { isDup := true, dupIdx := UInt8.ofNat 0 }]
+def paySpecs (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey) : List SerializedAccSpec :=
+  [full c (payMetas kS kM kD wM wA) signers kS, full c (payMetas kS kM kD wM wA) signers kM,
+    full c (payMetas kS kM kD wM wA) signers kD, { isDup := true, dupIdx := UInt8.ofNat 0 }]
 
 theorem find_nil (k : Pubkey) : findKeyIdx k [] = none := rfl
 
@@ -146,19 +146,19 @@ theorem aux_dup (c : Chain) (all : List TxAccMeta) (signers seenRev : List Pubke
       { isDup := true, dupIdx := UInt8.ofNat j } :: txAccSpecsAux c all signers (m.key :: seenRev) rest := by
   rw [aux_cons, h] <;> rfl
 
-theorem pay_specs (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey)
+theorem pay_specs (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey)
     (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD) :
-    txAccSpecs c (payMetas kS kM kD wA) signers = paySpecs c kS kM kD wA signers :=
-  (aux_new c (payMetas kS kM kD wA) signers [] ⟨kS, true⟩ [⟨kM, false⟩, ⟨kD, true⟩, ⟨kS, wA⟩]
+    txAccSpecs c (payMetas kS kM kD wM wA) signers = paySpecs c kS kM kD wM wA signers :=
+  (aux_new c (payMetas kS kM kD wM wA) signers [] ⟨kS, true⟩ [⟨kM, wM⟩, ⟨kD, true⟩, ⟨kS, wA⟩]
       (find_nil kS)).trans
-    (congrArg (List.cons (full c (payMetas kS kM kD wA) signers kS))
-      ((aux_new c (payMetas kS kM kD wA) signers [kS] ⟨kM, false⟩ [⟨kD, true⟩, ⟨kS, wA⟩]
+    (congrArg (List.cons (full c (payMetas kS kM kD wM wA) signers kS))
+      ((aux_new c (payMetas kS kM kD wM wA) signers [kS] ⟨kM, wM⟩ [⟨kD, true⟩, ⟨kS, wA⟩]
           (find_ne hSM (find_nil kM))).trans
-        (congrArg (List.cons (full c (payMetas kS kM kD wA) signers kM))
-          ((aux_new c (payMetas kS kM kD wA) signers [kM, kS] ⟨kD, true⟩ [⟨kS, wA⟩]
+        (congrArg (List.cons (full c (payMetas kS kM kD wM wA) signers kM))
+          ((aux_new c (payMetas kS kM kD wM wA) signers [kM, kS] ⟨kD, true⟩ [⟨kS, wA⟩]
               (find_ne hSD (find_ne hMD (find_nil kD)))).trans
-            (congrArg (List.cons (full c (payMetas kS kM kD wA) signers kD))
-              (aux_dup c (payMetas kS kM kD wA) signers [kD, kM, kS] ⟨kS, wA⟩ [] 0
+            (congrArg (List.cons (full c (payMetas kS kM kD wM wA) signers kD))
+              (aux_dup c (payMetas kS kM kD wM wA) signers [kD, kM, kS] ⟨kS, wA⟩ [] 0
                 (find_hit kS [kM, kD])))))))
 
 theorem stride_full (c : Chain) (all : List TxAccMeta) (signers : List Pubkey) (k : Pubkey) (n : Nat)
@@ -170,29 +170,29 @@ theorem stride_full (c : Chain) (all : List TxAccMeta) (signers : List Pubkey) (
   rw [hn]
   exact hv
 
-theorem off_pay (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey)
+theorem off_pay (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey)
     (sizeS : (c.acctOrEmpty kS).data.size = 165) (sizeM : (c.acctOrEmpty kM).data.size = 82)
     (sizeD : (c.acctOrEmpty kD).data.size = 165) :
-    accOffsetNat (paySpecs c kS kM kD wA signers) 1 = 10504 ∧
-    accOffsetNat (paySpecs c kS kM kD wA signers) 2 = 20928 ∧
-    accOffsetNat (paySpecs c kS kM kD wA signers) 3 = 31432 ∧
-    accOffsetNat (paySpecs c kS kM kD wA signers) 4 = 31440 := by
-  have sS := stride_full c (payMetas kS kM kD wA) signers kS 165 10504 sizeS (by decide)
-  have sM := stride_full c (payMetas kS kM kD wA) signers kM 82 10424 sizeM (by decide)
-  have sD := stride_full c (payMetas kS kM kD wA) signers kD 165 10504 sizeD (by decide)
+    accOffsetNat (paySpecs c kS kM kD wM wA signers) 1 = 10504 ∧
+    accOffsetNat (paySpecs c kS kM kD wM wA signers) 2 = 20928 ∧
+    accOffsetNat (paySpecs c kS kM kD wM wA signers) 3 = 31432 ∧
+    accOffsetNat (paySpecs c kS kM kD wM wA signers) 4 = 31440 := by
+  have sS := stride_full c (payMetas kS kM kD wM wA) signers kS 165 10504 sizeS (by decide)
+  have sM := stride_full c (payMetas kS kM kD wM wA) signers kM 82 10424 sizeM (by decide)
+  have sD := stride_full c (payMetas kS kM kD wM wA) signers kD 165 10504 sizeD (by decide)
   refine ⟨?_, ?_, ?_, ?_⟩
-  · show (full c (payMetas kS kM kD wA) signers kS).stride.toNat + 0 = 10504
+  · show (full c (payMetas kS kM kD wM wA) signers kS).stride.toNat + 0 = 10504
     rw [sS] <;> rfl
-  · show (full c (payMetas kS kM kD wA) signers kS).stride.toNat +
-      ((full c (payMetas kS kM kD wA) signers kM).stride.toNat + 0) = 20928
+  · show (full c (payMetas kS kM kD wM wA) signers kS).stride.toNat +
+      ((full c (payMetas kS kM kD wM wA) signers kM).stride.toNat + 0) = 20928
     rw [sS, sM] <;> rfl
-  · show (full c (payMetas kS kM kD wA) signers kS).stride.toNat +
-      ((full c (payMetas kS kM kD wA) signers kM).stride.toNat +
-        ((full c (payMetas kS kM kD wA) signers kD).stride.toNat + 0)) = 31432
+  · show (full c (payMetas kS kM kD wM wA) signers kS).stride.toNat +
+      ((full c (payMetas kS kM kD wM wA) signers kM).stride.toNat +
+        ((full c (payMetas kS kM kD wM wA) signers kD).stride.toNat + 0)) = 31432
     rw [sS, sM, sD] <;> rfl
-  · show (full c (payMetas kS kM kD wA) signers kS).stride.toNat +
-      ((full c (payMetas kS kM kD wA) signers kM).stride.toNat +
-        ((full c (payMetas kS kM kD wA) signers kD).stride.toNat +
+  · show (full c (payMetas kS kM kD wM wA) signers kS).stride.toNat +
+      ((full c (payMetas kS kM kD wM wA) signers kM).stride.toNat +
+        ((full c (payMetas kS kM kD wM wA) signers kD).stride.toNat +
           (({ isDup := true, dupIdx := UInt8.ofNat 0 } : SerializedAccSpec).stride.toNat + 0))) = 31440
     rw [sS, sM, sD] <;> rfl
 
@@ -272,6 +272,72 @@ theorem at_post {s : SvmState} {d : ByteArray} {n o : Nat} (A : Agree s d n) (ho
     rw [hl, byteArrayRead_readByteArray s _ _ i (show i < (165 : UInt64).toNat from hi), data_adr o i]
     exact A (o + 88 + i) (by omega)
 
+structure Slot (b : ByteArray) (o : Nat) (a : ChainAcct) : Prop where
+  owner : pk b (o + 40) = a.owner
+  lamports : rd .b8 b (o + 72) = a.lamports
+  len : rd .b8 b (o + 80) = UInt64.ofNat a.data.size
+  byte : ∀ i, i < a.data.size → b.get! (o + 88 + i) = byteArrayRead a.data i
+
+theorem slot_pre {s : SvmState} {b : ByteArray} {n o : Nat} {a : ChainAcct} (A : Agree s b n)
+    (ho : o + 88 + a.data.size ≤ n) (own : pk b (o + 40) = a.owner) (lam : rd .b8 b (o + 72) = a.lamports)
+    (len : rd .b8 b (o + 80) = UInt64.ofNat a.data.size)
+    (bytes : ∀ i, i < a.data.size → s.mem (ACC_MEM_LO + UInt64.ofNat (o + 88 + i)) = byteArrayRead a.data i) :
+    Slot b o a :=
+  ⟨own, lam, len, fun i hi => (A (o + 88 + i) (by omega)).symm.trans (bytes i hi)⟩
+
+theorem bytes_ext {a b : ByteArray} (hsz : a.size = b.size)
+    (h : ∀ i : Nat, i < a.size → byteArrayRead a i = byteArrayRead b i) : a = b := by
+  cases a with | mk da =>
+  cases b with | mk db =>
+  congr 1; apply Array.ext hsz
+  intro i hi1 hi2
+  have hEq := h i hi1; unfold byteArrayRead at hEq
+  change (if h1 : i < da.size then da[i]'h1 else 0) = (if h2 : i < db.size then db[i]'h2 else 0) at hEq
+  simpa [hi1, hi2] using hEq
+
+theorem read_size (s : SvmState) (p : UInt64) (n : Nat) : (readByteArray s p n).size = n := by
+  simp [readByteArray, ByteArray.size]
+
+theorem slot_same {sPost : SvmState} {inp d : ByteArray} {n o : Nat} {a : ChainAcct}
+    (A : Agree sPost d n) (S : Slot inp o a) (small : a.data.size < 2 ^ 64) (ho : o + 88 + a.data.size ≤ n)
+    (same : ∀ i, o ≤ i → i < o + 88 + a.data.size → d.get! i = inp.get! i) (key : Pubkey) (e : Bool)
+    (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey) :
+    TokenProgramRule look rentMin signers a
+      (some (readChainAcctFromSlot sPost key (ACC_MEM_LO + UInt64.ofNat o) e)) := by
+  have e40 : LeanSVM.AccountView.ownerPtr (ACC_MEM_LO + UInt64.ofNat o) = ACC_MEM_LO + UInt64.ofNat (o + 40) :=
+    adr o 40
+  have e72 : ACC_MEM_LO + UInt64.ofNat o + LeanSVM.ABI.accLamportsOffset = ACC_MEM_LO + UInt64.ofNat (o + 72) :=
+    adr o 72
+  have e80 : ACC_MEM_LO + UInt64.ofNat o + LeanSVM.ABI.accDataLenOffset = ACC_MEM_LO + UInt64.ofNat (o + 80) :=
+    adr o 80
+  have hn : (UInt64.ofNat a.data.size).toNat = a.data.size := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt small]
+  have hl : sPost.readU64 (ACC_MEM_LO + UInt64.ofNat o + LeanSVM.ABI.accDataLenOffset) =
+      UInt64.ofNat a.data.size := by
+    rw [e80, Agree.u64 A (o + 80) (by omega)]
+    exact (TransferChecked.r64_congr d inp (o + 80) (fun i h1 h2 => same i (by omega) (by omega))).trans S.len
+  have hOwner : (readChainAcctFromSlot sPost key (ACC_MEM_LO + UInt64.ofNat o) e).owner = a.owner := by
+    show readPubkey sPost (LeanSVM.AccountView.ownerPtr (ACC_MEM_LO + UInt64.ofNat o)) = a.owner
+    rw [e40, Agree.pk A (o + 40) (by omega)]
+    exact (pk_congr d inp (o + 40) (fun i h1 h2 => same i (by omega) (by omega))).trans S.owner
+  have hLam : (readChainAcctFromSlot sPost key (ACC_MEM_LO + UInt64.ofNat o) e).lamports = a.lamports := by
+    show sPost.readU64 (ACC_MEM_LO + UInt64.ofNat o + LeanSVM.ABI.accLamportsOffset) = a.lamports
+    rw [e72, Agree.u64 A (o + 72) (by omega)]
+    exact (TransferChecked.r64_congr d inp (o + 72) (fun i h1 h2 => same i (by omega) (by omega))).trans
+      S.lamports
+  have hData : (readChainAcctFromSlot sPost key (ACC_MEM_LO + UInt64.ofNat o) e).data = a.data := by
+    show readByteArray sPost (LeanSVM.AccountView.dataPtr (ACC_MEM_LO + UInt64.ofNat o))
+      (sPost.readU64 (ACC_MEM_LO + UInt64.ofNat o + LeanSVM.ABI.accDataLenOffset)).toNat = a.data
+    rw [hl, hn]
+    refine bytes_ext (read_size _ _ _) (fun i hi => ?_)
+    have hi' : i < a.data.size := by
+      rw [read_size] at hi
+      exact hi
+    rw [byteArrayRead_readByteArray sPost _ _ i hi', data_adr o i, A (o + 88 + i) (by omega),
+      same (o + 88 + i) (by omega) (by omega)]
+    exact S.byte i hi'
+  exact LeanSVM.Verify.TokenProgramRule.same_data hOwner (Nat.le_of_eq (congrArg UInt64.toNat hLam.symm)) hData
+
 theorem go_cons (allM : List TxAccMeta) (allS : List SerializedAccSpec) (sPost : SvmState) (idx : Nat)
     (m : TxAccMeta) (ms : List TxAccMeta) (sp : SerializedAccSpec) (ss : List SerializedAccSpec)
     (acc : Pubkey → Option ChainAcct) :
@@ -303,90 +369,108 @@ theorem go_skip (allM : List TxAccMeta) (allS : List SerializedAccSpec) (sPost :
     decide
   rw [go_cons, if_neg hn]
 
-theorem go_four (allM : List TxAccMeta) (allS : List SerializedAccSpec) (sPost : SvmState)
+theorem go_all (allM : List TxAccMeta) (allS : List SerializedAccSpec) (sPost : SvmState)
     (m0 m1 m2 m3 : TxAccMeta) (s0 s1 s2 s3 : SerializedAccSpec) (acc : Pubkey → Option ChainAcct)
-    (h0 : (metaIsWritable allM m0.key && !s0.isDup) = true)
-    (h1 : (metaIsWritable allM m1.key && !s1.isDup) = false)
-    (h2 : (metaIsWritable allM m2.key && !s2.isDup) = true)
-    (h3 : (metaIsWritable allM m3.key && !s3.isDup) = false) :
+    (b0 b1 b2 b3 : Bool)
+    (h0 : (metaIsWritable allM m0.key && !s0.isDup) = b0)
+    (h1 : (metaIsWritable allM m1.key && !s1.isDup) = b1)
+    (h2 : (metaIsWritable allM m2.key && !s2.isDup) = b2)
+    (h3 : (metaIsWritable allM m3.key && !s3.isDup) = b3) :
     commitIxAcctsGo allM allS sPost 0 [m0, m1, m2, m3] [s0, s1, s2, s3] acc =
-      fun k => if k == m2.key then
+      fun k =>
+        if b3 && k == m3.key then
+          some (readChainAcctFromSlot sPost m3.key (accPtr ACC_MEM_LO allS 3) (s3.isExecutable != 0))
+        else if b2 && k == m2.key then
           some (readChainAcctFromSlot sPost m2.key (accPtr ACC_MEM_LO allS 2) (s2.isExecutable != 0))
-        else if k == m0.key then
+        else if b1 && k == m1.key then
+          some (readChainAcctFromSlot sPost m1.key (accPtr ACC_MEM_LO allS 1) (s1.isExecutable != 0))
+        else if b0 && k == m0.key then
           some (readChainAcctFromSlot sPost m0.key (accPtr ACC_MEM_LO allS 0) (s0.isExecutable != 0))
         else acc k := by
-  rw [go_write allM allS sPost 0 m0 _ s0 _ acc h0, go_skip allM allS sPost (0 + 1) m1 _ s1 _ _ h1,
-    go_write allM allS sPost (0 + 1 + 1) m2 _ s2 _ _ h2, go_skip allM allS sPost (0 + 1 + 1 + 1) m3 _ s3 _ _ h3]
-    <;> rfl
+  rw [go_cons allM allS sPost 0 m0 _ s0 _ acc, go_cons allM allS sPost (0 + 1) m1 _ s1 _ _,
+    go_cons allM allS sPost (0 + 1 + 1) m2 _ s2 _ _, go_cons allM allS sPost (0 + 1 + 1 + 1) m3 _ s3 _ _,
+    h0, h1, h2, h3]
+  cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;> rfl
 
-theorem writable_src (kS kM kD : Pubkey) (wA : Bool) : metaIsWritable (payMetas kS kM kD wA) kS = true := by
+theorem writable_src (kS kM kD : Pubkey) (wM wA : Bool) : metaIsWritable (payMetas kS kM kD wM wA) kS = true := by
   show ((kS == kS && true) || _) = true
   rw [beq_self_eq_true] <;> rfl
 
-theorem writable_mint (kS kM kD : Pubkey) (wA : Bool) (hSM : kS ≠ kM) (hMD : kM ≠ kD) :
-    metaIsWritable (payMetas kS kM kD wA) kM = false := by
-  show ((kS == kM && true) || ((kM == kM && false) || ((kD == kM && true) || ((kS == kM && wA) || false)))) = false
-  rw [beq_false_of_ne hSM, beq_false_of_ne (Ne.symm hMD)]
-  cases (kM == kM) <;> rfl
+theorem writable_mint (kS kM kD : Pubkey) (wM wA : Bool) (hSM : kS ≠ kM) (hMD : kM ≠ kD) :
+    metaIsWritable (payMetas kS kM kD wM wA) kM = wM := by
+  show ((kS == kM && true) || ((kM == kM && wM) || ((kD == kM && true) || ((kS == kM && wA) || false)))) = wM
+  rw [beq_false_of_ne hSM, beq_false_of_ne (Ne.symm hMD), beq_self_eq_true] <;> (cases wM <;> rfl)
 
-theorem writable_dst (kS kM kD : Pubkey) (wA : Bool) (hSD : kS ≠ kD) :
-    metaIsWritable (payMetas kS kM kD wA) kD = true := by
-  show ((kS == kD && true) || ((kM == kD && false) || ((kD == kD && true) || ((kS == kD && wA) || false)))) = true
-  rw [beq_false_of_ne hSD, beq_self_eq_true]
-  cases (kM == kD) <;> rfl
+theorem writable_dst (kS kM kD : Pubkey) (wM wA : Bool) (hSD : kS ≠ kD) (hMD : kM ≠ kD) :
+    metaIsWritable (payMetas kS kM kD wM wA) kD = true := by
+  show ((kS == kD && true) || ((kM == kD && wM) || ((kD == kD && true) || ((kS == kD && wA) || false)))) = true
+  rw [beq_false_of_ne hSD, beq_false_of_ne hMD, beq_self_eq_true] <;> rfl
 
-theorem commit_pay (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey) (sPost : SvmState)
+theorem commit_pay (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey) (sPost : SvmState)
     (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD)
     (sizeS : (c.acctOrEmpty kS).data.size = 165) (sizeM : (c.acctOrEmpty kM).data.size = 82) :
-    ∃ eS eD : Bool, ∀ k, (commitIx c (payMetas kS kM kD wA) signers sPost).accts k =
+    ∃ eS eM eD : Bool, ∀ k, (commitIx c (payMetas kS kM kD wM wA) signers sPost).accts k =
       if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD)
+      else if wM && k == kM then some (readChainAcctFromSlot sPost kM (ACC_MEM_LO + UInt64.ofNat 10512) eM)
       else if k == kS then some (readChainAcctFromSlot sPost kS (ACC_MEM_LO + UInt64.ofNat 8) eS)
       else c.accts k := by
-  refine ⟨(full c (payMetas kS kM kD wA) signers kS).isExecutable != 0,
-    (full c (payMetas kS kM kD wA) signers kD).isExecutable != 0, fun k => ?_⟩
-  have sS := stride_full c (payMetas kS kM kD wA) signers kS 165 10504 sizeS (by decide)
-  have sM := stride_full c (payMetas kS kM kD wA) signers kM 82 10424 sizeM (by decide)
-  have o2 : accOffsetNat (paySpecs c kS kM kD wA signers) 2 = 20928 := by
-    show (full c (payMetas kS kM kD wA) signers kS).stride.toNat +
-      ((full c (payMetas kS kM kD wA) signers kM).stride.toNat + 0) = 20928
+  refine ⟨(full c (payMetas kS kM kD wM wA) signers kS).isExecutable != 0,
+    (full c (payMetas kS kM kD wM wA) signers kM).isExecutable != 0,
+    (full c (payMetas kS kM kD wM wA) signers kD).isExecutable != 0, fun k => ?_⟩
+  have sS := stride_full c (payMetas kS kM kD wM wA) signers kS 165 10504 sizeS (by decide)
+  have sM := stride_full c (payMetas kS kM kD wM wA) signers kM 82 10424 sizeM (by decide)
+  have o1 : accOffsetNat (paySpecs c kS kM kD wM wA signers) 1 = 10504 := by
+    show (full c (payMetas kS kM kD wM wA) signers kS).stride.toNat + 0 = 10504
+    rw [sS] <;> rfl
+  have o2 : accOffsetNat (paySpecs c kS kM kD wM wA signers) 2 = 20928 := by
+    show (full c (payMetas kS kM kD wM wA) signers kS).stride.toNat +
+      ((full c (payMetas kS kM kD wM wA) signers kM).stride.toNat + 0) = 20928
     rw [sS, sM] <;> rfl
-  have p0 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 0 = ACC_MEM_LO + UInt64.ofNat 8 :=
+  have p0 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 0 = ACC_MEM_LO + UInt64.ofNat 8 :=
     ptr_at (n := 0) rfl (by decide)
-  have p2 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 2 = ACC_MEM_LO + UInt64.ofNat 20936 :=
+  have p1 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 1 = ACC_MEM_LO + UInt64.ofNat 10512 :=
+    ptr_at o1 (by decide)
+  have p2 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 2 = ACC_MEM_LO + UInt64.ofNat 20936 :=
     ptr_at o2 (by decide)
-  have hw0 : (metaIsWritable (payMetas kS kM kD wA) kS && !false) = true := by
+  have hw0 : (metaIsWritable (payMetas kS kM kD wM wA) kS && !false) = true := by
     rw [writable_src] <;> rfl
-  have hw1 : (metaIsWritable (payMetas kS kM kD wA) kM && !false) = false := by
-    rw [writable_mint kS kM kD wA hSM hMD] <;> rfl
-  have hw2 : (metaIsWritable (payMetas kS kM kD wA) kD && !false) = true := by
-    rw [writable_dst kS kM kD wA hSD] <;> rfl
-  have hw3 : (metaIsWritable (payMetas kS kM kD wA) kS && !true) = false := by
+  have hw1 : (metaIsWritable (payMetas kS kM kD wM wA) kM && !false) = wM := by
+    rw [writable_mint kS kM kD wM wA hSM hMD] <;> (cases wM <;> rfl)
+  have hw2 : (metaIsWritable (payMetas kS kM kD wM wA) kD && !false) = true := by
+    rw [writable_dst kS kM kD wM wA hSD hMD] <;> rfl
+  have hw3 : (metaIsWritable (payMetas kS kM kD wM wA) kS && !true) = false := by
     rw [writable_src] <;> rfl
-  have e0 := go_four (payMetas kS kM kD wA) (paySpecs c kS kM kD wA signers) sPost ⟨kS, true⟩ ⟨kM, false⟩
-    ⟨kD, true⟩ ⟨kS, wA⟩ (full c (payMetas kS kM kD wA) signers kS) (full c (payMetas kS kM kD wA) signers kM)
-    (full c (payMetas kS kM kD wA) signers kD) { isDup := true, dupIdx := UInt8.ofNat 0 } c.accts hw0 hw1 hw2 hw3
-  rw [p0, p2] at e0
-  show commitIxAcctsGo (payMetas kS kM kD wA) (txAccSpecs c (payMetas kS kM kD wA) signers) sPost 0
-    (payMetas kS kM kD wA) (txAccSpecs c (payMetas kS kM kD wA) signers) c.accts k = _
-  rw [pay_specs c kS kM kD wA signers hSM hSD hMD]
-  exact congrFun e0 k
+  have e0 := go_all (payMetas kS kM kD wM wA) (paySpecs c kS kM kD wM wA signers) sPost ⟨kS, true⟩ ⟨kM, wM⟩
+    ⟨kD, true⟩ ⟨kS, wA⟩ (full c (payMetas kS kM kD wM wA) signers kS)
+    (full c (payMetas kS kM kD wM wA) signers kM) (full c (payMetas kS kM kD wM wA) signers kD)
+    { isDup := true, dupIdx := UInt8.ofNat 0 } c.accts true wM true false hw0 hw1 hw2 hw3
+  rw [p0, p1, p2] at e0
+  show commitIxAcctsGo (payMetas kS kM kD wM wA) (txAccSpecs c (payMetas kS kM kD wM wA) signers) sPost 0
+    (payMetas kS kM kD wM wA) (txAccSpecs c (payMetas kS kM kD wM wA) signers) c.accts k = _
+  rw [pay_specs c kS kM kD wM wA signers hSM hSD hMD]
+  first
+    | exact congrFun e0 k
+    | (have e1 := congrFun e0 k
+       simp only [Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at e1
+       exact e1)
 
-def payRegion (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey) (ix : ByteArray) : ByteArray :=
-  region (serializeTx c (payMetas kS kM kD wA) signers ix splTokenProgId) (31488 + ix.size)
+def payRegion (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray) : ByteArray :=
+  region (serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId) (31488 + ix.size)
 
-structure Serialized (c : Chain) (kS kD : Pubkey) (signers : List Pubkey) (inp : ByteArray) : Prop where
+structure Serialized (c : Chain) (kS kM kD : Pubkey) (signers : List Pubkey) (inp : ByteArray) : Prop where
   guard : Guard inp
   src : At inp 48 80 96 (c.acctOrEmpty kS)
   dst : At inp 20976 21008 21024 (c.acctOrEmpty kD)
   signed : rd .b1 inp 9 ≠ 0 → pk inp 16 ∈ signers
+  mint : Slot inp 10512 (c.acctOrEmpty kM)
 
 theorem nondup_of {specs L : List SerializedAccSpec} (e : specs = L) (k : Nat) (hk : k < specs.length)
     (hk' : k < L.length) (h : (L[k]'hk').isDup = false) : (specs[k]'hk).isDup = false := by
   subst e
   exact h
 
-theorem forall_pay {P : TxAccMeta → Prop} {kS kM kD : Pubkey} {wA : Bool} (h1 : P ⟨kS, true⟩)
-    (h2 : P ⟨kM, false⟩) (h3 : P ⟨kD, true⟩) (h4 : P ⟨kS, wA⟩) : ∀ m ∈ payMetas kS kM kD wA, P m := by
+theorem forall_pay {P : TxAccMeta → Prop} {kS kM kD : Pubkey} {wM wA : Bool} (h1 : P ⟨kS, true⟩)
+    (h2 : P ⟨kM, wM⟩) (h3 : P ⟨kD, true⟩) (h4 : P ⟨kS, wA⟩) : ∀ m ∈ payMetas kS kM kD wM wA, P m := by
   intro m hm
   unfold payMetas at hm
   rcases List.mem_cons.mp hm with rfl | hm
@@ -399,69 +483,78 @@ theorem forall_pay {P : TxAccMeta → Prop} {kS kM kD : Pubkey} {wA : Bool} (h1 
   · exact h4
   · cases hm
 
-theorem serialized_pay (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey) (ix : ByteArray)
+theorem serialized_pay (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray)
     (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD)
     (sizeS : (c.acctOrEmpty kS).data.size = 165) (sizeM : (c.acctOrEmpty kM).data.size = 82)
     (sizeD : (c.acctOrEmpty kD).data.size = 165)
     (ix0 : 0 < ix.size) (ixSmall : ix.size < 2 ^ 32) (tag : byteArrayRead ix 0 = 12) :
-    Serialized c kS kD signers (payRegion c kS kM kD wA signers ix) := by
-  have hspecs := pay_specs c kS kM kD wA signers hSM hSD hMD
-  obtain ⟨o1, o2, o3, o4⟩ := off_pay c kS kM kD wA signers sizeS sizeM sizeD
-  have p0 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 0 = ACC_MEM_LO + UInt64.ofNat 8 :=
+    Serialized c kS kM kD signers (payRegion c kS kM kD wM wA signers ix) := by
+  have hspecs := pay_specs c kS kM kD wM wA signers hSM hSD hMD
+  obtain ⟨o1, o2, o3, o4⟩ := off_pay c kS kM kD wM wA signers sizeS sizeM sizeD
+  have p0 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 0 = ACC_MEM_LO + UInt64.ofNat 8 :=
     ptr_at (n := 0) rfl (by decide)
-  have p1 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 1 = ACC_MEM_LO + UInt64.ofNat 10512 :=
+  have p1 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 1 = ACC_MEM_LO + UInt64.ofNat 10512 :=
     ptr_at o1 (by decide)
-  have p2 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 2 = ACC_MEM_LO + UInt64.ofNat 20936 :=
+  have p2 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 2 = ACC_MEM_LO + UInt64.ofNat 20936 :=
     ptr_at o2 (by decide)
-  have p3 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 3 = ACC_MEM_LO + UInt64.ofNat 31440 :=
+  have p3 : accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 3 = ACC_MEM_LO + UInt64.ofNat 31440 :=
     ptr_at o3 (by decide)
-  have p4 : afterAccsPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) = ACC_MEM_LO + UInt64.ofNat 31448 := by
-    show accPtr ACC_MEM_LO (paySpecs c kS kM kD wA signers) 4 = _
+  have p4 : afterAccsPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) = ACC_MEM_LO + UInt64.ofNat 31448 := by
+    show accPtr ACC_MEM_LO (paySpecs c kS kM kD wM wA signers) 4 = _
     exact ptr_at o4 (by decide)
-  have hTot : totalAccsBytes (paySpecs c kS kM kD wA signers) = 31440 := o4
-  have hDS : ∀ m ∈ payMetas kS kM kD wA,
+  have hTot : totalAccsBytes (paySpecs c kS kM kD wM wA signers) = 31440 := o4
+  have hDS : ∀ m ∈ payMetas kS kM kD wM wA,
       (c.acctOrEmpty m.key).data.size + LeanSVM.ABI.accStrideRoundAdd.toNat < 2 ^ 64 :=
     forall_pay (P := fun m => (c.acctOrEmpty m.key).data.size + LeanSVM.ABI.accStrideRoundAdd.toNat < 2 ^ 64)
       (show (c.acctOrEmpty kS).data.size + 10343 < 2 ^ 64 from by omega)
       (show (c.acctOrEmpty kM).data.size + 10343 < 2 ^ 64 from by omega)
       (show (c.acctOrEmpty kD).data.size + 10343 < 2 ^ 64 from by omega)
       (show (c.acctOrEmpty kS).data.size + 10343 < 2 ^ 64 from by omega)
-  have hNW : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c (payMetas kS kM kD wA) signers) + 8 + ix.size
+  have hNW : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c (payMetas kS kM kD wM wA) signers) + 8 + ix.size
       + 32 < 2 ^ 64 := by
     rw [hspecs, hTot]
     have hA : ACC_MEM_LO.toNat = 17179869184 := rfl
     omega
-  have V := serializeTx_valid_input c (payMetas kS kM kD wA) signers ix splTokenProgId
+  have V := serializeTx_valid_input c (payMetas kS kM kD wM wA) signers ix splTokenProgId
     (show 4 ≤ 255 from by omega) hDS hNW
   rw [hspecs] at V
 
-  have hdS : ∀ i, i < 165 → (serializeTx c (payMetas kS kM kD wA) signers ix splTokenProgId).mem
+  have hdS : ∀ i, i < 165 → (serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId).mem
       (ACC_MEM_LO + UInt64.ofNat (8 + 88 + i)) = byteArrayRead (c.acctOrEmpty kS).data i := by
     intro i hi
-    have h := serializeTx_data_byte c (payMetas kS kM kD wA) signers ix splTokenProgId hDS hNW (k := 0)
+    have h := serializeTx_data_byte c (payMetas kS kM kD wM wA) signers ix splTokenProgId hDS hNW (k := 0)
       (show 0 < 4 from by omega) (nondup_of hspecs 0 _ (show 0 < 4 from by omega) rfl) (i := i)
       (show i < (c.acctOrEmpty kS).data.size from by omega)
     rw [hspecs, p0, data_adr 8 i] at h
     exact h
-  have hdD : ∀ i, i < 165 → (serializeTx c (payMetas kS kM kD wA) signers ix splTokenProgId).mem
+  have hdD : ∀ i, i < 165 → (serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId).mem
       (ACC_MEM_LO + UInt64.ofNat (20936 + 88 + i)) = byteArrayRead (c.acctOrEmpty kD).data i := by
     intro i hi
-    have h := serializeTx_data_byte c (payMetas kS kM kD wA) signers ix splTokenProgId hDS hNW (k := 2)
+    have h := serializeTx_data_byte c (payMetas kS kM kD wM wA) signers ix splTokenProgId hDS hNW (k := 2)
       (show 2 < 4 from by omega) (nondup_of hspecs 2 _ (show 2 < 4 from by omega) rfl) (i := i)
       (show i < (c.acctOrEmpty kD).data.size from by omega)
     rw [hspecs, p2, data_adr 20936 i] at h
     exact h
-  have hix : (serializeTx c (payMetas kS kM kD wA) signers ix splTokenProgId).mem
+  have hdM : ∀ i, i < (c.acctOrEmpty kM).data.size →
+      (serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId).mem
+        (ACC_MEM_LO + UInt64.ofNat (10512 + 88 + i)) = byteArrayRead (c.acctOrEmpty kM).data i := by
+    intro i hi
+    have h := serializeTx_data_byte c (payMetas kS kM kD wM wA) signers ix splTokenProgId hDS hNW (k := 1)
+      (show 1 < 4 from by omega) (nondup_of hspecs 1 _ (show 1 < 4 from by omega) rfl) (i := i)
+      (show i < (c.acctOrEmpty kM).data.size from hi)
+    rw [hspecs, p1, data_adr 10512 i] at h
+    exact h
+  have hix : (serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId).mem
       (ACC_MEM_LO + UInt64.ofNat 31456) = 12 := by
-    have h := serializeTx_ix_byte c (payMetas kS kM kD wA) signers ix splTokenProgId hNW (i := 0) ix0
+    have h := serializeTx_ix_byte c (payMetas kS kM kD wM wA) signers ix splTokenProgId hNW (i := 0) ix0
     have e : ACC_MEM_LO + UInt64.ofNat 31448 + 8 + UInt64.ofNat 0 = ACC_MEM_LO + UInt64.ofNat 31456 := by decide
     rw [hspecs, p4, e, tag] at h
     exact h
-  have A : Agree (serializeTx c (payMetas kS kM kD wA) signers ix splTokenProgId)
-      (payRegion c kS kM kD wA signers ix) (31488 + ix.size) := region_agree _ _
-  have hsz : (payRegion c kS kM kD wA signers ix).size = 31488 + ix.size := region_size _ _
-  generalize payRegion c kS kM kD wA signers ix = inp at A hsz ⊢
-  generalize serializeTx c (payMetas kS kM kD wA) signers ix splTokenProgId = s at V hdS hdD hix A
+  have A : Agree (serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId)
+      (payRegion c kS kM kD wM wA signers ix) (31488 + ix.size) := region_agree _ _
+  have hsz : (payRegion c kS kM kD wM wA signers ix).size = 31488 + ix.size := region_size _ _
+  generalize payRegion c kS kM kD wM wA signers ix = inp at A hsz ⊢
+  generalize serializeTx c (payMetas kS kM kD wM wA) signers ix splTokenProgId = s at V hdS hdD hdM hix A
 
   have v0 := V.slotsValid 0 (show 0 < 4 from by omega)
   have v1 := V.slotsValid 1 (show 1 < 4 from by omega)
@@ -472,11 +565,11 @@ theorem serialized_pay (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : Li
   rw [p2] at v2
   rw [p3] at v3
   obtain ⟨_, sg, kk, owS, lamS, lenS⟩ :=
-    full_bytes (o := 8) (spec := full c (payMetas kS kM kD wA) signers kS) A (by omega) v0 rfl
-  obtain ⟨mM, _, _, _, _, lenM⟩ :=
-    full_bytes (o := 10512) (spec := full c (payMetas kS kM kD wA) signers kM) A (by omega) v1 rfl
+    full_bytes (o := 8) (spec := full c (payMetas kS kM kD wM wA) signers kS) A (by omega) v0 rfl
+  obtain ⟨mM, _, _, owM, lamM, lenM⟩ :=
+    full_bytes (o := 10512) (spec := full c (payMetas kS kM kD wM wA) signers kM) A (by omega) v1 rfl
   obtain ⟨mD, _, _, owD, lamD, lenD⟩ :=
-    full_bytes (o := 20936) (spec := full c (payMetas kS kM kD wA) signers kD) A (by omega) v2 rfl
+    full_bytes (o := 20936) (spec := full c (payMetas kS kM kD wM wA) signers kD) A (by omega) v2 rfl
   have mA : inp.get! 31440 = UInt8.ofNat 0 := dup_byte (o := 31440) A (by omega) v3 rfl
 
   have z : ACC_MEM_LO + UInt64.ofNat 0 = ACC_MEM_LO := by decide
@@ -527,7 +620,9 @@ theorem serialized_pay (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : Li
 
   have sg' : inp.get! 9 = if signers.contains kS then 1 else 0 := sg
   have kk' : pk inp 16 = kS := kk
-  refine ⟨⟨by omega, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9⟩, hAS, hAD, fun h9 => ?_⟩
+  have hM : Slot inp 10512 (c.acctOrEmpty kM) :=
+    slot_pre (o := 10512) (a := c.acctOrEmpty kM) A (by omega) owM lamM lenM hdM
+  refine ⟨⟨by omega, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9⟩, hAS, hAD, fun h9 => ?_, hM⟩
   rw [kk']
   by_cases hc : signers.contains kS = true
   · exact List.contains_iff_mem.mp hc
@@ -562,32 +657,32 @@ theorem invariant_of_chain {inp : ByteArray} {aS aD : ChainAcct} (hS : At inp 48
 
 theorem pay_out_joins (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : ByteArray) (fp : Nat)
     (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
-    (c : Chain) (kS kM kD : Pubkey) (wA : Bool) (signers : List Pubkey) (ix : ByteArray) (rentMin : Nat)
+    (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray) (rentMin : Nat)
     (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD)
     (sizeS : (c.acctOrEmpty kS).data.size = 165) (sizeM : (c.acctOrEmpty kM).data.size = 82)
     (sizeD : (c.acctOrEmpty kD).data.size = 165)
     (ix0 : 0 < ix.size) (ixSmall : ix.size < 2 ^ 32) (tag : byteArrayRead ix 0 = 12)
     (I : ChainInvariant (c.acctOrEmpty kS) (c.acctOrEmpty kD))
-    (L : Layout m (payRegion c kS kM kD wA signers ix)) (F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt) :
+    (L : Layout m (payRegion c kS kM kD wM wA signers ix)) (F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt) :
     ∃ prog o, load elf = .ok prog ∧ prog.entryPc = 225 ∧
       Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 cu #[] m) o ∧
-      viewS o = transferCheckedSelfSpec (payRegion c kS kM kD wA signers ix) ∧
+      viewS o = transferCheckedSelfSpec (payRegion c kS kM kD wM wA signers ix) ∧
       ((∃ code custom, viewS o = .err code custom) ∨
         (∃ d, viewS o = .ok 0 d ∧ ∀ sPost : SvmState,
           (∀ i, i < 31488 + ix.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →
           ∀ k, TokenProgramRule c.acctOrEmpty rentMin signers (c.acctOrEmpty k)
-            ((commitIx c (payMetas kS kM kD wA) signers sPost).accts k))) := by
-  have S := serialized_pay c kS kM kD wA signers ix hSM hSD hMD sizeS sizeM sizeD ix0 ixSmall tag
-  have hsz : (payRegion c kS kM kD wA signers ix).size = 31488 + ix.size := region_size _ _
+            ((commitIx c (payMetas kS kM kD wM wA) signers sPost).accts k))) := by
+  have S := serialized_pay c kS kM kD wM wA signers ix hSM hSD hMD sizeS sizeM sizeD ix0 ixSmall tag
+  have hsz : (payRegion c kS kM kD wM wA signers ix).size = 31488 + ix.size := region_size _ _
   obtain ⟨p, o, hp, he, hr, hv, h⟩ :=
-    RuleSelf.token_rule_on_mainnet_of_invariant sys m (payRegion c kS kM kD wA signers ix) cu stk fp
+    RuleSelf.token_rule_on_mainnet_of_invariant sys m (payRegion c kS kM kD wM wA signers ix) cu stk fp
       x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 L F hc S.guard c.acctOrEmpty rentMin signers (c.acctOrEmpty kS)
       (c.acctOrEmpty kD) S.src S.dst S.signed (invariant_of_chain S.src S.dst I)
   refine ⟨p, o, hp, he, hr, hv, ?_⟩
   rcases h with h | ⟨d, hd, h⟩
   · exact .inl h
   · refine .inr ⟨d, hd, fun sPost hpost k => ?_⟩
-    have hspec : transferCheckedSelfSpec (payRegion c kS kM kD wA signers ix) = .ok 0 d := hv.symm.trans hd
+    have hspec : transferCheckedSelfSpec (payRegion c kS kM kD wM wA signers ix) = .ok 0 d := hv.symm.trans hd
     have Fx := facts_of_after (by omega) (after_of_ok hspec).2
     have lS : rd .b8 d 88 = 165 :=
       (TransferChecked.r64_congr d _ 88 (fun i h1 h2 =>
@@ -595,7 +690,7 @@ theorem pay_out_joins (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : 
     have lD : rd .b8 d 21016 = 165 :=
       (TransferChecked.r64_congr d _ 21016 (fun i h1 h2 =>
         Fx.get i (by omega) (by omega) (by omega) (by omega) (by omega))).trans S.guard.hq6
-    obtain ⟨eS, eD, hcommit⟩ := commit_pay c kS kM kD wA signers sPost hSM hSD hMD sizeS sizeM
+    obtain ⟨eS, eM, eD, hcommit⟩ := commit_pay c kS kM kD wM wA signers sPost hSM hSD hMD sizeS sizeM
     have hBS : At d 48 80 96 (readChainAcctFromSlot sPost kS (ACC_MEM_LO + UInt64.ofNat 8) eS) :=
       at_post (o := 8) hpost (by omega) lS kS eS
     have hBD : At d 20976 21008 21024 (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD) :=
@@ -606,14 +701,24 @@ theorem pay_out_joins (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : 
     · rw [e2, if_pos (beq_self_eq_true kD)]
       exact rD
     · rw [if_neg (show ¬ ((k == kD) = true) from fun e => e2 (eq_of_beq e))]
-      by_cases e1 : k = kS
-      · rw [e1, if_pos (beq_self_eq_true kS)]
-        exact rS
-      · rw [if_neg (show ¬ ((k == kS) = true) from fun e => e1 (eq_of_beq e))]
-        cases hk : c.accts k with
-        | some a =>
-          rw [acctOrEmpty_some hk]
-          exact LeanSVM.Verify.TokenProgramRule.same_data rfl (Nat.le_refl _) rfl
-        | none => exact rule_absent _ _ _ _ (acctOrEmpty_none_data hk)
+      by_cases e3 : (wM && k == kM) = true
+      · rw [if_pos e3]
+        have e3' : wM = true ∧ (k == kM) = true := by
+          rw [Bool.and_eq_true] at e3
+          exact e3
+        rw [eq_of_beq e3'.2]
+        exact slot_same hpost S.mint (by omega) (by omega)
+          (fun i h1 h2 => Fx.get i (by omega) (by omega) (by omega) (by omega) (by omega)) kM eM
+          c.acctOrEmpty rentMin signers
+      · rw [if_neg e3]
+        by_cases e1 : k = kS
+        · rw [e1, if_pos (beq_self_eq_true kS)]
+          exact rS
+        · rw [if_neg (show ¬ ((k == kS) = true) from fun e => e1 (eq_of_beq e))]
+          cases hk : c.accts k with
+          | some a =>
+            rw [acctOrEmpty_some hk]
+            exact LeanSVM.Verify.TokenProgramRule.same_data rfl (Nat.le_refl _) rfl
+          | none => exact rule_absent _ _ _ _ (acctOrEmpty_none_data hk)
 
 end Bytes.Join

@@ -5,6 +5,7 @@ STD ={"propext","Classical.choice","Quot.sound"}
 TABLE ={"Bytes.Transfer.table_ok._native.native_decide.ax_1_1":"Transfer",
 "Bytes.TransferChecked.table_ok._native.native_decide.ax_1_1":"TransferChecked",
 "Bytes.TransferCheckedSelf.table_ok._native.native_decide.ax_1_1":"T3"}
+WITNESS ="Bytes.Witness.transfer_witness"
 found ,bad ={},[]
 for m in re .finditer (r"'([^']+)' depends on axioms: \[([^\]]*)\]",text ):
     found [m .group (1 )]=[a .strip ()for a in m .group (2 ).split (",")if a .strip ()]
@@ -14,9 +15,11 @@ for name in sys .argv [2 :]:
     if name not in found :
         bad .append (f"{name }: not printed");continue 
     ax =found [name ]
-    other =[a for a in ax if a not in STD and a not in TABLE ]
+    own =[a for a in ax if name ==WITNESS and a .startswith (name +".")and ".native_decide."in a ]
+    other =[a for a in ax if a not in STD and a not in TABLE and a not in own ]
     nd =[TABLE [a ]for a in ax if a in TABLE ]
-    print (f"  {name }: {len ([a for a in ax if a in STD ])} standard"+(f" + native_decide for {', '.join (nd )}'s instruction table"if nd else ""))
+    print (f"  {name }: {len ([a for a in ax if a in STD ])} standard"+(f" + native_decide for {', '.join (nd )}'s instruction table"if nd else "")
+    +(f" + {len (own )} native_decide of its own (closed facts about its chain)"if own else ""))
     if other :bad .append (f"{name }: {other }")
 if bad :
     print ("NOT ACCEPTED:","; ".join (bad ));sys .exit (1 )

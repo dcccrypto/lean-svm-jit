@@ -2,6 +2,8 @@ import Rule
 import RuleSelf
 import Join
 import JoinFour
+import Field
+import Witness
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -23,3 +25,7 @@ import JoinFour
 #print axioms Bytes.JoinFour.serialized_four
 #print axioms Bytes.JoinFour.commit_four
 #print axioms Bytes.JoinFour.four_specs
+#print axioms Bytes.Field.four_accounts_field
+#print axioms Bytes.Field.pay_out_field
+#print axioms Bytes.Field.after_agree
+#print axioms Bytes.Witness.transfer_witness

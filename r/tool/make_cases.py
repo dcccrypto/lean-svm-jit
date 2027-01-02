@@ -97,7 +97,11 @@ if mode =="checked":
     def case (**o ):return inputs .transfer_checked (**o )[0 ]
     extra ={"dec_differs":dict (dec =5 ),"mint_uninit":dict (mint_init =0 ),"mint_other_key":dict (mint_key =k ("other")),
     "mint_foreign":dict (prog_m =k ("x")),"mint_dec_9":dict (mint_dec =9 ,dec =9 ),"mint_init_2":dict (mint_init =2 )}
+    payer ={"payer":dict (w_a =1 ,lam_a =1000000 ),"payer_insufficient":dict (w_a =1 ,amt_s =100 ),"payer_not_signer":dict (w_a =1 ,signer =0 ),
+    "payer_len_13":dict (w_a =1 ,auth_data =bytes (13 )),"payer_zero":dict (w_a =1 ,amt =0 ),"mint_writable":dict (w_m =1 ),
+    "payer_mint_writable":dict (w_a =1 ,w_m =1 ),"mint_writable_frozen":dict (w_m =1 ,state_s =2 )}
     hand ={a :b for a ,b in hand .items ()if "nval_s"not in b }
+    hand ={**payer ,**hand }
     hand .update (extra )
     base_random =randomcase 
     def randomcase ():
@@ -114,7 +118,9 @@ if mode =="self":
     def case (**o ):return inputs .transfer_checked_self (**o )[0 ]
     dl =dict (dtag =[1 ,0 ,0 ,0 ],delegate =vault ,owner_s =k ("someone"))
     hand ={
-    "plain":{},"insufficient":dict (amt_s =100 ),"not_signer":dict (signer =0 ),"zero":dict (amt =0 ),
+    "plain":{},"mint_writable":dict (w_m =1 ),"mint_writable_insufficient":dict (w_m =1 ,amt_s =100 ),
+    "mint_writable_zero":dict (w_m =1 ,amt =0 ),
+    "insufficient":dict (amt_s =100 ),"not_signer":dict (signer =0 ),"zero":dict (amt =0 ),
     "zero_foreign_src":dict (amt =0 ,prog_s =k ("x")),"zero_foreign_dst":dict (amt =0 ,prog_d =k ("x")),
     "dst_wraps":dict (amt_d =M64 -5 ),"mint_differs":dict (mint_s =k ("other")),"mint_dst_differs":dict (mint_d =k ("other")),
     "frozen_src":dict (state_s =2 ),"frozen_dst":dict (state_d =2 ),"uninit_src":dict (state_s =0 ),

@@ -36,7 +36,7 @@ s/else if rd .b1 inp 168 = 1 ∧ key inp 172 = key inp 16 then delegatePath inp/
 LIST
 else
 run Join.lean <<'LIST'
-s/  \[⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kS, wA⟩\]/  [⟨kS, true⟩, ⟨kM, true⟩, ⟨kD, true⟩, ⟨kS, wA⟩]/
+s/  \[⟨kS, true⟩, ⟨kM, wM⟩, ⟨kD, true⟩, ⟨kS, wA⟩\]/  [⟨kS, true⟩, ⟨kM, wM⟩, ⟨kD, false⟩, ⟨kS, wA⟩]/
 s/(hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD)/(hSM : kS ≠ kM) (hSD : kS = kS) (hMD : kM ≠ kD)/
 s/(tag : byteArrayRead ix 0 = 12)/(tag : byteArrayRead ix 0 = 3)/
 s/  covered : byteArrayRead aS.data 109 = 1 → aS.splAmount.toNat ≤ aS.lamports.toNat/  covered : byteArrayRead aS.data 109 = 1 → True/
@@ -45,17 +45,30 @@ s/          (∀ i, i < 31488 + ix.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat
 s/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD)/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20944) eD)/
 s/(F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt)/(F : Frame m stk x10 fp) (hc : (217 : Int) ≤ cu.toInt)/
 s/    (sizeD : (c.acctOrEmpty kD).data.size = 165)$/    (sizeD : 165 ≤ (c.acctOrEmpty kD).data.size)/
+s/  mint : Slot inp 10512 (c.acctOrEmpty kM)/  mint : Slot inp 10512 (c.acctOrEmpty kD)/
 LIST
 run JoinFour.lean <<'LIST'
-s/^  \[⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kA, false⟩\]$/  [⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kA, true⟩]/
+s/^  \[⟨kS, true⟩, ⟨kM, wM⟩, ⟨kD, true⟩, ⟨kA, wA⟩\]$/  [⟨kS, true⟩, ⟨kM, wM⟩, ⟨kD, false⟩, ⟨kA, wA⟩]/
 s/(hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD ≠ kA)/(hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD = kD)/
 s/(ix10 : 10 ≤ ix.size)/(ix10 : 9 ≤ ix.size)/
 s/(sizeA : (c.acctOrEmpty kA).data.size ≤ 10485760)/(sizeA : True)/
 s/(∃ d, view o = .ok 0 d ∧ ∀ sPost : SvmState,/(∃ d, view o = .ok 1 d ∧ ∀ sPost : SvmState,/
 s/            sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →/            True) →/
-s/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD)/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20944) eD)/
+s/else if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD)/else if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20944) eD)/
 s/(F : Frame m stk x10 fp) (hc : (153 : Int) ≤ cu.toInt)/(F : Frame m stk x10 fp) (hc : (152 : Int) ≤ cu.toInt)/
 s/  signed : rd .b1 inp 31441 ≠ 0 → pk inp 31448 ∈ signers/  signed : rd .b1 inp 31441 ≠ 0 → pk inp 16 ∈ signers/
+s/  auth : Slot inp 31440 (c.acctOrEmpty kA)/  auth : Slot inp 31440 (c.acctOrEmpty kS)/
+s/if wA && k == kA then some (readChainAcctFromSlot sPost kA (ACC_MEM_LO + UInt64.ofNat 31440) eA)/if wA \&\& k == kA then some (readChainAcctFromSlot sPost kA (ACC_MEM_LO + UInt64.ofNat 31448) eA)/
+LIST
+run Field.lean <<'LIST'
+s/(hc : (153 : Int) ≤ cu.toInt) :/(hc : (152 : Int) ≤ cu.toInt) :/
+s/ExternalSignersValid isOffCurve isProgPda allowedSigners signers ∧/ExternalSignersValid isOffCurve isProgPda allowedSigners (kS :: signers) ∧/
+s/then d.get! (a.toNat - ACC_MEM_LO.toNat)$/then d.get! (a.toNat - ACC_MEM_LO.toNat + 1)/
+s/(hIn : ix ∈ msg.instructions)/(hIn : True)/
+LIST
+run Witness.lean <<'LIST'
+s/view o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 255 ∧/view o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 256 ∧/
+s/^def ixData : ByteArray := ByteArray.mk #\[12, 250, 0, 0, 0, 0, 0, 0, 0, 6\]/def ixData : ByteArray := ByteArray.mk #[12, 250, 0, 0, 0, 0, 0, 0, 0, 5]/
 LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/

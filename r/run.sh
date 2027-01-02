@@ -73,7 +73,8 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.RuleSelf.token_rule_all_accounts Bytes.RuleSelf.token_rule_on_mainnet_of_invariant \
     Bytes.RuleSelf.token_rule_of_spec Bytes.RuleSelf.hyps_of_invariant Bytes.TransferCheckedSelf.spec_ends \
     Bytes.Join.pay_out_joins Bytes.Join.serialized_pay Bytes.Join.commit_pay Bytes.Join.pay_specs \
-    Bytes.JoinFour.four_accounts_join Bytes.JoinFour.serialized_four Bytes.JoinFour.commit_four Bytes.JoinFour.four_specs
+    Bytes.JoinFour.four_accounts_join Bytes.JoinFour.serialized_four Bytes.JoinFour.commit_four Bytes.JoinFour.four_specs \
+    Bytes.Field.four_accounts_field Bytes.Field.pay_out_field Bytes.Field.after_agree Bytes.Witness.transfer_witness
   echo "--"
   (cd lean && lake env lean Test3.lean)
   (cd model && lake env lean JoinTest.lean)

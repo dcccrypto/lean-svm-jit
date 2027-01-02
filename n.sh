@@ -110,62 +110,86 @@ expect_pass P9 bash -c "cd model && lake env lean JoinTest.lean"
 sed 's/^  (10504 ≤ i && i < 10512) || (20928 ≤ i && i < 20936) || (31432 ≤ i && i < 31440)$/  false/' model/JoinTest.lean > model/N16.lean
 cmp -s model/N16.lean model/JoinTest.lean && { echo "N16: no change made"; bad=1; }
 expect_fail N16 bash -c "cd model && lake env lean N16.lean"
-sed 's/let signers := if inp.get! 9 != 0 then \[aS.key\] else \[\]/let signers : List Pubkey := []/' model/JoinTest.lean > model/N17.lean
+sed 's/let signers := (if inp.get! 9 != 0 then \[aS.key\] else \[\]) ++/let signers := ([] : List Pubkey) ++/' model/JoinTest.lean > model/N17.lean
 cmp -s model/N17.lean model/JoinTest.lean && { echo "N17: no change made"; bad=1; }
 expect_fail N17 bash -c "cd model && lake env lean N17.lean"
+sed 's/let wM := inp.get! 10514 != 0/let wM := false/' model/JoinTest.lean > model/N21.lean
+cmp -s model/N21.lean model/JoinTest.lean && { echo "N21: no change made"; bad=1; }
+expect_fail N21 bash -c "cd model && lake env lean N21.lean"
 python3 - <<'PY'
 s = open("model/Join.lean").read()
 i = s.index("theorem pay_out_joins"); j = s.index("    ∃ prog o,", i)
 binders = s[i + len("theorem pay_out_joins"):j].rstrip().rstrip(":")
 head = s[:s.index("namespace Bytes.Join")].split("open LeanSvmJit", 1)[1]
-open("model/P10.lean", "w").write("import Join\nopen LeanSvmJit" + head + "open Bytes.Join\ntheorem use" + binders + """
-    (d : ByteArray) (hok : transferCheckedSelfSpec (payRegion c kS kM kD wA signers ix) = .ok 0 d)
+def use(name, flags):
+    b = binders.replace(" (wM wA : Bool)", "") if flags else binders
+    f = flags or "wM wA"
+    b = b.replace("kS kM kD wM wA", "kS kM kD " + f)
+    open("model/" + name + ".lean", "w").write("import Join\nopen LeanSvmJit" + head + "open Bytes.Join\ntheorem use" + b + """
+    (d : ByteArray) (hok : transferCheckedSelfSpec (payRegion c kS kM kD FLAGS signers ix) = .ok 0 d)
     (sPost : SvmState) (hpost : ∀ i, i < 31488 + ix.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i)
     (k : Pubkey) :
     TokenProgramRule c.acctOrEmpty rentMin signers (c.acctOrEmpty k)
-      ((commitIx c (payMetas kS kM kD wA) signers sPost).accts k) := by
-  obtain ⟨p, o, _, _, _, hv, h⟩ := pay_out_joins sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c kS kM kD wA
+      ((commitIx c (payMetas kS kM kD FLAGS) signers sPost).accts k) := by
+  obtain ⟨p, o, _, _, _, hv, h⟩ := pay_out_joins sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c kS kM kD FLAGS
     signers ix rentMin hSM hSD hMD sizeS sizeM sizeD ix0 ixSmall tag I L F hc
   rw [hv, hok] at h
   rcases h with ⟨code, custom, e⟩ | ⟨d', e, h⟩
   · cases e
   · cases e
     exact h sPost hpost k
-""")
+""".replace("FLAGS", f))
+use("P10", None)
+use("P14", "true true")
 PY
 expect_pass P10 bash -c "cd model && lake env lean P10.lean"
+expect_pass P14 bash -c "cd model && lake env lean P14.lean"
 expect_pass P11 bash -c "cd model && lake env lean JoinFourTest.lean"
 sed 's/^  (p + 41768 ≤ i && i < p + 41776)$/  false/' model/JoinFourTest.lean > model/N18.lean
 cmp -s model/N18.lean model/JoinFourTest.lean && { echo "N18: no change made"; bad=1; }
 expect_fail N18 bash -c "cd model && lake env lean N18.lean"
-sed 's/let signers := if inp.get! 31441 != 0 then \[aA.key\] else \[\]/let signers : List Pubkey := []/' model/JoinFourTest.lean > model/N19.lean
+sed 's/^            (if inp.get! 31441 != 0 then \[aA.key\] else \[\])$/            ([] : List Pubkey)/' model/JoinFourTest.lean > model/N19.lean
 cmp -s model/N19.lean model/JoinFourTest.lean && { echo "N19: no change made"; bad=1; }
 expect_fail N19 bash -c "cd model && lake env lean N19.lean"
+sed 's/let wA := inp.get! 31442 != 0/let wA := false/' model/JoinFourTest.lean > model/N20.lean
+cmp -s model/N20.lean model/JoinFourTest.lean && { echo "N20: no change made"; bad=1; }
+expect_fail N20 bash -c "cd model && lake env lean N20.lean"
 python3 - <<'PY'
 s = open("model/JoinFour.lean").read()
 i = s.index("theorem four_accounts_join"); j = s.index("    ∃ prog o,", i)
 binders = s[i + len("theorem four_accounts_join"):j].rstrip().rstrip(":")
 head = s[:s.index("namespace Bytes.JoinFour")].split("open LeanSvmJit", 1)[1]
-open("model/P12.lean", "w").write("import JoinFour\nopen LeanSvmJit" + head + "open Bytes.JoinFour\ntheorem use" + binders + """
-    (d : ByteArray) (hok : transferCheckedSpec (fourRegion c kS kM kD kA signers ix) = .ok 0 d)
+def use(name, flags):
+    b = binders.replace(" (wM wA : Bool)", "") if flags else binders
+    f = flags or "wM wA"
+    b = b.replace("kS kM kD kA wM wA", "kS kM kD kA " + f)
+    open("model/" + name + ".lean", "w").write("import JoinFour\nopen LeanSvmJit" + head + "open Bytes.JoinFour\ntheorem use" + b + """
+    (d : ByteArray) (hok : transferCheckedSpec (fourRegion c kS kM kD kA FLAGS signers ix) = .ok 0 d)
     (sPost : SvmState)
     (hpost : ∀ i, i < padOf (c.acctOrEmpty kA).data.size + 41816 + ix.size →
       sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i)
     (k : Pubkey) :
     TokenProgramRule c.acctOrEmpty rentMin signers (c.acctOrEmpty k)
-      ((commitIx c (fourMetas kS kM kD kA) signers sPost).accts k) := by
+      ((commitIx c (fourMetas kS kM kD kA FLAGS) signers sPost).accts k) := by
   obtain ⟨p, o, _, _, _, hv, h⟩ := four_accounts_join sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c kS kM kD kA
-    signers ix rentMin hSM hSD hMD hSA hMA hDA sizeS sizeM sizeD sizeA ix10 ixSmall tag I L F hc
+    FLAGS signers ix rentMin hSM hSD hMD hSA hMA hDA sizeS sizeM sizeD sizeA ix10 ixSmall tag I L F hc
   rw [hv, hok] at h
   rcases h with ⟨code, custom, e⟩ | ⟨d', e, h⟩
   · cases e
   · cases e
     exact h sPost hpost k
-""")
+""".replace("FLAGS", f))
+use("P12", None)
+use("P13", "true true")
 PY
 expect_pass P12 bash -c "cd model && lake env lean P12.lean"
+expect_pass P13 bash -c "cd model && lake env lean P13.lean"
 printf "'A.b' depends on axioms: [propext, Evil.table_ok._native.native_decide.ax_1_1]\n" > n.txt
 expect_fail N11 python3 tool/axioms.py n.txt A.b
+printf "'A.b' depends on axioms: [propext, Bytes.Witness.transfer_witness._native.native_decide.ax_1_1]\n" > n.txt
+expect_fail N22 python3 tool/axioms.py n.txt A.b
+printf "'Bytes.Witness.transfer_witness' depends on axioms: [propext, Bytes.Witness.transfer_witness._native.native_decide.ax_1_1, Bytes.Witness.other._native.native_decide.ax_1_1]\n" > n.txt
+expect_fail N23 python3 tool/axioms.py n.txt Bytes.Witness.transfer_witness
 expect_pass P6 python3 tool/reasons.py build/diff.txt model/DIFFERENCES.md
 python3 - <<'PY'
 import re
