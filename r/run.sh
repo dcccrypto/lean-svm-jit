@@ -107,7 +107,11 @@ if [ "${HIS:-1}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
     Bytes.CalleeHis.tokenRan_in_his_names Bytes.Returned.written_answers Bytes.Returned.pays_out_returned \
     Bytes.Returned.pays_in_returned Bytes.ReturnedWitness.presents \
     Bytes.ReturnedWitness.pays_out_answered_witness Bytes.ReturnedWitnessIn.presents \
-    Bytes.ReturnedWitnessIn.pays_in_answered_witness | tee build/axioms-his.txt
+    Bytes.ReturnedWitnessIn.pays_in_answered_witness Bytes.Agrees.answers_of_bytes Bytes.Agrees.shows_amount \
+    Bytes.Agrees.resolved_out Bytes.Agrees.pays_out_agrees Bytes.Agrees.pays_out_after_call \
+    Bytes.AgreesWitness.accepts Bytes.AgreesWitness.pays_out_agrees_witness Bytes.Agrees.resolved_in \
+    Bytes.Agrees.pays_in_agrees Bytes.Agrees.pays_in_after_call Bytes.AgreesWitnessIn.accepts \
+    Bytes.AgreesWitnessIn.pays_in_agrees_witness | tee build/axioms-his.txt
 fi
 if [ "${1:-}" != "--no-model" ]; then
   echo "== done"

@@ -16,4 +16,4 @@ roots = ["Diff", "Rule", "RuleSelf", "Join", "JoinFour", "Field", "Witness", "Wo
 
 [[lean_lib]]
 name = "His"
-roots = ["CalleeHis", "Returned", "ReturnedWitness"]
+roots = ["CalleeHis", "Returned", "ReturnedWitness", "Agrees", "AgreesWitness"]
