@@ -102,7 +102,7 @@ if [ "${HIS:-1}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
   (cd model && lake env lean AxHis.lean) > build/axioms3.txt
   python3 tool/axioms.py build/axioms3.txt Bytes.CalleeHis.pays_out_callee_his Bytes.CalleeHis.pays_in_callee_his \
     Bytes.CalleeHis.metasOf_is_his Bytes.CalleeHis.instrStart_is_his Bytes.CalleeHis.tcData_is_his \
-    Bytes.CalleeHis.pays_out_of_deployedBy Bytes.CalleeHis.pays_in_of_deployedBy \
+    Bytes.CalleeHis.transferred_of_shown Bytes.CalleeHis.pays_out_answered Bytes.CalleeHis.pays_in_answered \
     Bytes.CalleeHis.tokenRan_in_his_names | tee build/axioms-his.txt
 fi
 if [ "${1:-}" != "--no-model" ]; then
