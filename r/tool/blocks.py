@@ -229,6 +229,9 @@ class Blocks :
                 if ptr is None and INPUT <=const <INPUT +2 **31 :ptr =(const -INPUT ,None )
             v =V (lean ,const =const ,ptr =ptr )
             how ="(by rw [hv]; rfl)"
+            if is64 and const is not None and a .const is not None and b .const is not None and name !="mov":
+                how =(f"(by rw [hv]; first | rfl | exact (show evalAlu64 .v0 .{name } {'true'if isimm else 'false'} "
+                f"({a .lean }) ({b .lean }) = some ({lit (const )}) from by decide))")
             spv =sp_alu ("x10",name ,is64 ,a ,b ,s64 )
             if spv =="out":raise Stop ("stack address out of the frame")
             if spv :v ,how =spv [0 ],(spv [1 ]or how )
@@ -256,7 +259,8 @@ class Blocks :
             cond =f"evalJcc64 .{cname } ({a .lean }) ({b .lean })"
             self .code [pc ]=ins 
             if a .const is not None and b .const is not None :
-                t ,ht =jcc (cname ,a .const ,b .const ),"(by decide)"
+                t =jcc (cname ,a .const ,b .const )
+                ht =f"(show {cond } = {'true'if t else 'false'} from by decide)"
             elif key in s .known :
                 ht ,t =s .known [key ]
             elif flip in s .known :
