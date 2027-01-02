@@ -34,6 +34,7 @@ s/(nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → amount inp = 0)/(nat 
 s/(wrap : 2 ^ 64 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)/(wrap : 2 ^ 63 ≤ (rd .b8 inp 21088).toNat + (amount inp).toNat)/
 s/  owner : ¬ Authorizes look signers a.splOwner/  owner : True/
 s/  covered : rd .b1 inp 205 = 1 → (rd .b8 inp 160).toNat ≤ (rd .b8 inp 80).toNat/  covered : True/
+s/          (∀ k, k ≠ kS → k ≠ kD → ch'.accts k = ch.accts k) →/          True →/
 LIST
 fi
 exit $bad

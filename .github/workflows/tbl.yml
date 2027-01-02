@@ -32,3 +32,22 @@ jobs:
       - name: s3
         if: always()
         run: cd r && bash ../n.sh
+  b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - name: t
+        run: |
+          cd r
+          S=$(date +%s)
+          set +e
+          ERR_LINES=200 bash run.sh > ../t.out 2>&1
+          RC=$?
+          E=$(date +%s)
+          cut -c1-300 ../t.out | grep -E "^(==|read from|using|OFFLINE|sha256)|rejected|accepted"
+          echo "seconds $((E-S)) rc $RC"
+          exit $RC
