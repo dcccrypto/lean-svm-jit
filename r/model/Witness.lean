@@ -108,8 +108,8 @@ theorem transfer_witness (sys : SyscallHandler) (rentMin : Nat) :
 def wIx : CompiledIx := { programIdIdx := 4, acctIdxs := [1, 3, 2, 0], data := ixData }
 
 def wMsg : SolanaMessage :=
-  { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUn := 2
-    accountKeys := [kPayer, kSrc, kDst, kMint, splTokenProgId]
+  { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUn := 2,
+    accountKeys := [kPayer, kSrc, kDst, kMint, splTokenProgId],
     instructions := [wIx] }
 
 abbrev wVerify : Ed25519Verifier := fun _ _ _ => True
@@ -137,7 +137,14 @@ theorem w_bounded : ChainDataBounded chain := by
         · cases h'
 
 theorem w_sanitized : SanitizedTx wVerify ByteArray.empty chain wMsg [ByteArray.empty] where
-  keysNodup := by decide
+  keysNodup := by
+    show [kPayer, kSrc, kDst, kMint, splTokenProgId].Nodup
+    first
+      | decide
+      | exact List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide,
+          List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩⟩⟩⟩⟩
+      | (simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil]
+         decide)
   keysBounded := by decide
   numSigsLeKeys := by decide
   roSignedLeSigs := by decide
@@ -148,7 +155,15 @@ theorem w_sanitized : SanitizedTx wVerify ByteArray.empty chain wMsg [ByteArray.
     intro ix h
     have e : ix = wIx := List.mem_singleton.mp h
     subst e
-    exact ⟨by decide, by decide, by decide, by decide⟩
+    refine ⟨by decide, ?_, by decide, by decide⟩
+    intro idx hidx
+    have hidx' : idx = 1 ∨ idx = 3 ∨ idx = 2 ∨ idx = 0 := by
+      have h4 : idx ∈ [1, 3, 2, 0] := hidx
+      simpa using h4
+    first
+      | (show idx < 5
+         omega)
+      | (rcases hidx' with rfl | rfl | rfl | rfl <;> decide)
   chainDataBound := w_bounded
 
 theorem field_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
@@ -166,7 +181,7 @@ theorem field_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
   obtain ⟨p, o, hp, _, hr, hv, h⟩ :=
     four_accounts_field sys (Check.mem0 input) 200000 (Check.mem0 input).stack.data 4096 0 0 0 0 0 0 0 0 0
       0x200001000 (isProgPda := isProgPda) chain wMsg [ByteArray.empty] wIx w_sanitized w_crypto
-      (List.Mem.head _) kSrc kMint kDst kPayer false true w_metas
+      (show wIx ∈ [wIx] from List.Mem.head _) kSrc kMint kDst kPayer false true w_metas
       (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
       (by native_decide) (by native_decide) (by native_decide)
       (by native_decide) (by native_decide)
