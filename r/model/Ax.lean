@@ -6,6 +6,7 @@ import Field
 import Witness
 import Works
 import WorksFour
+import Callee
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -47,3 +48,7 @@ import WorksFour
 #print axioms Bytes.Works.transferred_of
 #print axioms Bytes.Works.pay_out_transferred
 #print axioms Bytes.WorksFour.four_accounts_transferred
+#print axioms Bytes.Callee.pays_out_callee
+#print axioms Bytes.Callee.accepted_of_region
+#print axioms Bytes.Callee.bounds_pay
+#print axioms Bytes.Callee.ix_reads

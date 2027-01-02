@@ -58,6 +58,25 @@ jobs:
           cut -c1-300 ../t.out | grep -E "^(==|read|copy used|sha256|relocated)|rejected|accepted"
           echo "seconds $((E-S)) rc $RC"
           exit $RC
+  d:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - name: t
+        run: |
+          cd r
+          S=$(date +%s)
+          set +e
+          OFFLINE=1 HIS=1 ERR_LINES=300 ERR_AFTER=80 bash run.sh > ../t.out 2>&1
+          RC=$?
+          E=$(date +%s)
+          cut -c1-700 ../t.out | grep -v "rejected\|accepted" | tail -120
+          echo "seconds $((E-S)) rc $RC"
+          exit $RC
   c:
     runs-on: ubuntu-latest
     timeout-minutes: 150

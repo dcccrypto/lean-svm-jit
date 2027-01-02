@@ -81,7 +81,8 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.Witness.pay_out_works_witness \
     Bytes.JoinFour.serialized_four_both Bytes.WorksFour.four_accounts_works Bytes.WorksFour.region_accepts \
     Bytes.WorksFour.paid_of_region Bytes.Witness.four_accounts_works_witness \
-    Bytes.Works.transferred_of Bytes.Works.pay_out_transferred Bytes.WorksFour.four_accounts_transferred | tee build/axioms-model.txt
+    Bytes.Works.transferred_of Bytes.Works.pay_out_transferred Bytes.WorksFour.four_accounts_transferred \
+    Bytes.Callee.pays_out_callee Bytes.Callee.accepted_of_region Bytes.Callee.bounds_pay Bytes.Callee.ix_reads | tee build/axioms-model.txt
   echo "--"
   (cd lean && lake env lean Test3.lean)
   (cd model && lake env lean JoinTest.lean && lake env lean JoinFourTest.lean) | tee build/join.txt
@@ -91,6 +92,11 @@ if [ "${1:-}" != "--no-model" ]; then
 fi
 
 
+if [ "${HIS:-}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
+  echo "== 10"
+  build model His his.log
+  (cd model && lake env lean AxHis.lean) | tr '\n' ' ' | sed 's/$/\n/'
+fi
 if [ "${1:-}" != "--no-model" ]; then
   echo "== done"
 else
