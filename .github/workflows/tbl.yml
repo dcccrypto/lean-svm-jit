@@ -48,6 +48,35 @@ jobs:
           ERR_LINES=200 bash run.sh > ../t.out 2>&1
           RC=$?
           E=$(date +%s)
-          cut -c1-300 ../t.out | grep -E "^(==|read from|using|OFFLINE|sha256)|rejected|accepted"
+          cut -c1-300 ../t.out | grep -E "^(==|read|copy used|sha256|relocated)|rejected|accepted"
           echo "seconds $((E-S)) rc $RC"
           exit $RC
+  c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - uses: actions/cache/restore@v4
+        with:
+          path: s/.lake
+          key: ks1-${{ github.sha }}
+          restore-keys: ks1-
+      - name: u
+        run: |
+          cd s
+          S=$(date +%s)
+          set +e
+          lake build S > ../u.out 2>&1
+          RC=$?
+          grep -v "^✔\|^ℹ\|Replayed\|Built " ../u.out | tail -60 | cut -c1-700
+          if [ $RC = 0 ]; then lake env lean Ax.lean; RC=$?; fi
+          echo "seconds $(( $(date +%s) - S )) rc $RC"
+          exit $RC
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: s/.lake
+          key: ks1-${{ github.sha }}

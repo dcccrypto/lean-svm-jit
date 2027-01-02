@@ -26,6 +26,18 @@ print (f"sample {sample }: r0={r0 }, {vm .used } instructions; dispatch branches
 
 bl =Blocks (raw ,guard ,nslots ,extra_cuts =[body ]+cuts )
 bl .gen (bl .entry )
+
+lifted =set ()
+for pc in bl .code :
+    lifted .add (pc )
+    if raw [e .text_off +pc *8 ]==0x18 :lifted .add (pc +1 )
+touched =set ()
+for r_off ,typ ,sym in e .relocs :
+    if e .text_off <=r_off <e .text_off +e .text_size :
+        touched .add ((r_off -e .text_off )//8 )
+        if typ ==8 :touched .add ((r_off -e .text_off )//8 +1 )
+assert not (touched &lifted ),f"relocations touch lifted instructions at pcs {sorted (touched &lifted )}"
+print (f"relocated slots in the code: {len (touched )}; in the {len (lifted )} slots lifted: 0")
 st =bl .stats ()
 print (f"blocks {len (bl .order )}, instruction steps {sum (st .values ())}, pcs {len (bl .code )}, longest path {bl .blk [bl .entry ]['n']}")
 ends =collections .Counter ((x ["kind"],x .get ("pc"),x .get ("why",""))for b ,x in bl .ends ()if x ["kind"]!="call")
