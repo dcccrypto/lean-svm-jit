@@ -136,15 +136,18 @@ theorem w_bounded : ChainDataBounded chain := by
         · cases h'; native_decide
         · cases h'
 
+theorem keys_nodup : [kPayer, kSrc, kDst, kMint, splTokenProgId].Nodup := by
+  first
+    | decide
+    | exact List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide,
+        List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩⟩⟩⟩⟩
+    | (simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil]
+       decide)
+
 theorem w_sanitized : SanitizedTx wVerify ByteArray.empty chain wMsg [ByteArray.empty] where
   keysNodup := by
     show [kPayer, kSrc, kDst, kMint, splTokenProgId].Nodup
-    first
-      | decide
-      | exact List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide,
-          List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩⟩⟩⟩⟩
-      | (simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil]
-         decide)
+    exact keys_nodup
   keysBounded := by decide
   numSigsLeKeys := by decide
   roSignedLeSigs := by decide
@@ -238,29 +241,29 @@ theorem p_bounded : ChainDataBounded chainP := by
         · cases h'; native_decide
         · cases h'
 
+theorem p_ixs (ix : CompiledIx) (h : ix ∈ pMsg.instructions) :
+    ix.programIdIdx < pMsg.accountKeys.length ∧ (∀ idx ∈ ix.acctIdxs, idx < pMsg.accountKeys.length) ∧
+      ix.acctIdxs.length ≤ 255 ∧ ix.data.size ≤ 1232 := by
+  have e : ix = pIx := List.mem_singleton.mp h
+  subst e
+  refine ⟨by decide, ?_, by decide, by decide⟩
+  intro idx hidx
+  have h4 : idx ∈ [1, 3, 2, 1] := hidx
+  have hidx' : idx ≤ 3 := by
+    rcases List.mem_cons.mp h4 with h1 | h4
+    · rw [h1]; decide
+    rcases List.mem_cons.mp h4 with h1 | h4
+    · rw [h1]; decide
+    rcases List.mem_cons.mp h4 with h1 | h4
+    · rw [h1]; decide
+    rcases List.mem_cons.mp h4 with h1 | h4
+    · rw [h1]; decide
+    · cases h4
+  exact Nat.lt_of_le_of_lt hidx' (by decide)
+
 theorem p_sanitized :
-    SanitizedTx wVerify ByteArray.empty chainP pMsg [ByteArray.empty, ByteArray.empty] where
-  keysNodup := w_sanitized.keysNodup
-  keysBounded := by decide
-  numSigsLeKeys := by decide
-  roSignedLeSigs := by decide
-  roUnsignedLeUn := by decide
-  sigsLenEq := rfl
-  sigsValid := fun _ _ => trivial
-  ixsValid := by
-    intro ix h
-    have e : ix = pIx := List.mem_singleton.mp h
-    subst e
-    refine ⟨by decide, ?_, by decide, by decide⟩
-    intro idx hidx
-    have h4 : idx ∈ [1, 3, 2, 1] := hidx
-    have hidx' : idx ≤ 3 := by
-      first
-        | exact (by decide : ∀ i ∈ ([1, 3, 2, 1] : List Nat), i ≤ 3) idx h4
-        | (simp at h4
-           omega)
-    exact Nat.lt_of_le_of_lt hidx' (by decide)
-  chainDataBound := p_bounded
+    SanitizedTx wVerify ByteArray.empty chainP pMsg [ByteArray.empty, ByteArray.empty] :=
+  ⟨keys_nodup, by decide, by decide, by decide, by decide, rfl, fun _ _ => trivial, p_ixs, p_bounded⟩
 
 theorem pay_out_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
     ∃ prog o d, load elf = .ok prog ∧
