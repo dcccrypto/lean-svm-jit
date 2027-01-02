@@ -5,7 +5,7 @@ STD ={"propext","Classical.choice","Quot.sound"}
 TABLE ={"Bytes.Transfer.table_ok._native.native_decide.ax_1_1":"Transfer",
 "Bytes.TransferChecked.table_ok._native.native_decide.ax_1_1":"TransferChecked",
 "Bytes.TransferCheckedSelf.table_ok._native.native_decide.ax_1_1":"T3"}
-WITNESS ={"Bytes.Witness.transfer_witness","Bytes.Witness.field_witness"}
+WITNESS ={"Bytes.Witness.transfer_witness","Bytes.Witness.field_witness","Bytes.Witness.pay_out_witness"}
 found ,bad ={},[]
 for m in re .finditer (r"'([^']+)' depends on axioms: \[([^\]]*)\]",text ):
     found [m .group (1 )]=[a .strip ()for a in m .group (2 ).split (",")if a .strip ()]
@@ -19,7 +19,7 @@ for name in sys .argv [2 :]:
     other =[a for a in ax if a not in STD and a not in TABLE and a not in own ]
     nd =[TABLE [a ]for a in ax if a in TABLE ]
     print (f"  {name }: {len ([a for a in ax if a in STD ])} standard"+(f" + native_decide for {', '.join (nd )}'s instruction table"if nd else "")
-    +(f" + {len (own )} native_decide in model/Witness.lean (closed facts about its one chain)"if own else ""))
+    +(f" + {len (own )} native_decide in model/Witness.lean (closed facts about its two chains)"if own else ""))
     if other :bad .append (f"{name }: {other }")
 if bad :
     print ("NOT ACCEPTED:","; ".join (bad ));sys .exit (1 )

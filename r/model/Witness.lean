@@ -200,4 +200,100 @@ theorem field_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
       exact hk'
     exact ⟨p, o, d, hp, hr, hd, eq_of_beq hk2.1, eq_of_beq hk2.2, h⟩
 
+open Bytes.TransferCheckedSelf (viewS transferCheckedSelfSpec)
+
+def srcSelfData : ByteArray := bytesOf 165 fun i =>
+  if i == 0 then 12 else if i == 32 then 11 else if i == 64 then 232 else if i == 65 then 3
+  else if i == 108 then 1 else 0
+
+def aSrcSelf : ChainAcct := { key := kSrc, owner := splTokenProgId, lamports := 2039280, data := srcSelfData }
+
+def chainP : Chain := chain4 aSrcSelf aMint aDst aPayer
+
+def inputP : ByteArray := payRegion chainP kSrc kMint kDst false true [kPayer, kSrc] ixData
+
+def pIx : CompiledIx := { programIdIdx := 4, acctIdxs := [1, 3, 2, 1], data := ixData }
+
+def pMsg : SolanaMessage :=
+  { numRequiredSignatures := 2, numReadonlySigned := 0, numReadonlyUnsigned := 2,
+    accountKeys := [kPayer, kSrc, kDst, kMint, splTokenProgId],
+    instructions := [pIx] }
+
+theorem p_metas : toTxAccMetas pMsg pIx = payMetas kSrc kMint kDst false true := by
+  first
+    | rfl
+    | decide
+
+theorem p_bounded : ChainDataBounded chainP := by
+  intro k a h
+  have h' : (if k == aSrcSelf.key then some aSrcSelf else if k == aMint.key then some aMint
+      else if k == aDst.key then some aDst else if k == aPayer.key then some aPayer else none) = some a := h
+  split at h'
+  · cases h'; native_decide
+  · split at h'
+    · cases h'; native_decide
+    · split at h'
+      · cases h'; native_decide
+      · split at h'
+        · cases h'; native_decide
+        · cases h'
+
+theorem p_sanitized :
+    SanitizedTx wVerify ByteArray.empty chainP pMsg [ByteArray.empty, ByteArray.empty] where
+  keysNodup := w_sanitized.keysNodup
+  keysBounded := by decide
+  numSigsLeKeys := by decide
+  roSignedLeSigs := by decide
+  roUnsignedLeUn := by decide
+  sigsLenEq := rfl
+  sigsValid := fun _ _ => trivial
+  ixsValid := by
+    intro ix h
+    have e : ix = pIx := List.mem_singleton.mp h
+    subst e
+    refine ⟨by decide, ?_, by decide, by decide⟩
+    intro idx hidx
+    have h4 : idx ∈ [1, 3, 2, 1] := hidx
+    have hidx' : idx ≤ 3 := by
+      first
+        | exact (by decide : ∀ i ∈ ([1, 3, 2, 1] : List Nat), i ≤ 3) idx h4
+        | (simp at h4
+           omega)
+    exact Nat.lt_of_le_of_lt hidx' (by decide)
+  chainDataBound := p_bounded
+
+theorem pay_out_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
+    ∃ prog o d, load elf = .ok prog ∧
+      Reaches prog sys (mkSt 0 0x400000000 0 0 0 0 0 0 0 0 0x200001000 225 200000 #[] (Check.mem0 inputP)) o ∧
+      viewS o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 255 ∧
+      ∃ signers : List Pubkey,
+        ExternalSignersValid (fun _ => False) isProgPda (fun _ => True) signers ∧
+        (∀ k, TokenProgramRule chainP.acctOrEmpty (rentExemptMinBalance chainP.rent 165) signers
+          (chainP.acctOrEmpty k)
+          ((commitIx chainP (toTxAccMetas pMsg pIx) (msgSigners pMsg)
+            (after (serializeTx chainP (toTxAccMetas pMsg pIx) (msgSigners pMsg) pIx.data splTokenProgId) d
+              (31488 + pIx.data.size))).accts k)) := by
+  have hk : isRet (transferCheckedSelfSpec inputP) = true := by native_decide
+  obtain ⟨p, o, hp, _, hr, hv, h⟩ :=
+    pay_out_field sys (Check.mem0 inputP) 200000 (Check.mem0 inputP).stack.data 4096 0 0 0 0 0 0 0 0 0
+      0x200001000 (isProgPda := isProgPda) chainP pMsg [ByteArray.empty, ByteArray.empty] pIx p_sanitized w_crypto
+      (show pIx ∈ [pIx] from List.Mem.head _) kSrc kMint kDst false true p_metas
+      (by decide) (by decide) (by decide)
+      (by native_decide) (by native_decide) (by native_decide)
+      (by native_decide) (by native_decide)
+      ⟨by native_decide, by native_decide, by native_decide, by native_decide⟩
+      (layout0 inputP) (frame0 inputP) (by native_decide)
+  rcases h with ⟨code, custom, hE⟩ | ⟨d, hd, h⟩
+  · have e : transferCheckedSelfSpec inputP = .err code custom := hv.symm.trans hE
+    rw [e] at hk
+    have hk' : false = true := hk
+    cases hk'
+  · have e : transferCheckedSelfSpec inputP = .ok 0 d := hv.symm.trans hd
+    rw [e] at hk
+    have hk' : (rd .b8 d 160 == 750 && rd .b8 d 21088 == 255) = true := hk
+    have hk2 : (rd .b8 d 160 == 750) = true ∧ (rd .b8 d 21088 == 255) = true := by
+      rw [Bool.and_eq_true] at hk'
+      exact hk'
+    exact ⟨p, o, d, hp, hr, hd, eq_of_beq hk2.1, eq_of_beq hk2.2, h⟩
+
 end Bytes.Witness

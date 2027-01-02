@@ -69,6 +69,8 @@ LIST
 run Witness.lean <<'LIST'
 s/view o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 255 ∧/view o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 256 ∧/
 s/^def ixData : ByteArray := ByteArray.mk #\[12, 250, 0, 0, 0, 0, 0, 0, 0, 6\]/def ixData : ByteArray := ByteArray.mk #[12, 250, 0, 0, 0, 0, 0, 0, 0, 5]/
+s/  if i == 0 then 12 else if i == 32 then 11 else if i == 64 then 232/  if i == 0 then 12 else if i == 32 then 14 else if i == 64 then 232/
+s/^  { numRequiredSignatures := 2, numReadonlySigned := 0,/  { numRequiredSignatures := 1, numReadonlySigned := 0,/
 LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/
