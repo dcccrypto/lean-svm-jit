@@ -93,6 +93,35 @@ s/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kA amt dec)/(c.acctOrEmpty kM) (c.acc
 s/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → k ≠ kA → c'.accts k = c.accts k/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → c'.accts k = c.accts k/
 s/^        Transferred c (commitIx c (fourMetas kS kM kD kA wM wA) signers sPost) kM kS kD kA amt := by$/        Transferred c (commitIx c (fourMetas kS kM kD kA wM wA) signers sPost) kM kD kS kA amt := by/
 LIST
+run Callee.lean <<'LIST'
+s/^    (hsigners : ∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ paysOut vault mint dest)$/    (hsigners : True)/
+s/^        post.cpiCalls = \[\] →$/        True →/
+s/signers post) mint vault dest vault amt := by$/signers post) mint dest vault vault amt := by/
+s/^  \[(vault, true, false), (mint, false, false), (dest, true, false), (vault, false, true)\]$/  [(vault, true, false), (mint, false, false), (dest, true, false), (vault, false, false)]/
+s/^  12 :: (LeanSVM.Verify.u64ToLeBytes amt ++ \[dec\])$/  3 :: (LeanSVM.Verify.u64ToLeBytes amt ++ [dec])/
+s/(F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt) :$/(F : Frame m stk x10 fp) (hc : (217 : Int) ≤ cu.toInt) :/
+s/^    (hVD : vault ≠ dest)$/    (hVD : True)/
+s/^    (hs : a'.data.size = a.data.size) :$/    (hs : True) :/
+s/^      viewS o = .ok 0 d ∧$/      viewS o = .ok 1 d ∧/
+s/^        (∀ i, i < 31488 + ix.size → post.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →$/        True →/
+LIST
+run CalleeFour.lean <<'LIST'
+s/^    (hsigners : ∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ paysIn source mint vault authority)$/    (hsigners : True)/
+s/^        post.cpiCalls = \[\] →$/        True →/
+s/signers post) mint source vault$/signers post) mint vault source/
+s/^  \[(source, true, false), (mint, false, false), (vault, true, false), (authority, false, true)\]$/  [(source, true, false), (mint, false, false), (vault, true, false), (authority, false, false)]/
+s/(F : Frame m stk x10 fp) (hc : (153 : Int) ≤ cu.toInt) :$/(F : Frame m stk x10 fp) (hc : (152 : Int) ≤ cu.toInt) :/
+s/ (hVA : vault ≠ authority)$/ (hVA : True)/
+s/^    (sizeA : (c.acctOrEmpty authority).data.size ≤ 10485760)$/    (sizeA : True)/
+s/^    (notMs : (c.acctOrEmpty authority).data.size = 355 →$/    (notMs : (c.acctOrEmpty authority).data.size = 356 →/
+LIST
+run CalleeWitness.lean <<'LIST'
+s/^theorem flags_out (k : Pubkey) : k ∈ \[kSrc\] ↔/theorem flags_out (k : Pubkey) : k ∈ [kDst] ↔/
+s/^theorem flags_in (k : Pubkey) : k ∈ \[kPayer\] ↔/theorem flags_in (k : Pubkey) : k ∈ [kSrc] ↔/
+s/ \[kSrc\] post) kMint kSrc kDst kSrc$/ [kSrc] post) kMint kDst kSrc kSrc/
+s/^          250 := by$/          251 := by/
+s/^          kPayer 250 := by$/          kSrc 250 := by/
+LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/
 s/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 16 ∈ signers)/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 128 ∈ signers)/

@@ -7,7 +7,7 @@ for t in python3 git lake; do
   command -v $t > /dev/null || { echo "$t is not installed (lake comes with elan: https://lean-lang.org/install)"; exit 1; }
 done
 mkdir -p build
-rm -f build/step5.txt build/diff.txt build/join.txt build/mutants.txt build/axioms-model.txt
+rm -f build/step5.txt build/diff.txt build/join.txt build/mutants.txt build/axioms-model.txt build/axioms-his.txt
 build() { # build DIR TARGET LOG
   (cd "$1" && { lake build "$2" > "../build/$3" 2>&1 || { grep -A${ERR_AFTER:-30} "error" "../build/$3" | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 "../build/$3")
 }
@@ -82,7 +82,9 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.JoinFour.serialized_four_both Bytes.WorksFour.four_accounts_works Bytes.WorksFour.region_accepts \
     Bytes.WorksFour.paid_of_region Bytes.Witness.four_accounts_works_witness \
     Bytes.Works.transferred_of Bytes.Works.pay_out_transferred Bytes.WorksFour.four_accounts_transferred \
-    Bytes.Callee.pays_out_callee Bytes.Callee.accepted_of_region Bytes.Callee.bounds_pay Bytes.Callee.ix_reads | tee build/axioms-model.txt
+    Bytes.Callee.pays_out_callee Bytes.Callee.accepted_of_region Bytes.Callee.bounds_pay Bytes.Callee.ix_reads \
+    Bytes.CalleeFour.pays_in_callee Bytes.CalleeFour.accepted_of_region Bytes.CalleeFour.bounds_four \
+    Bytes.CalleeWitness.pays_out_callee_witness Bytes.CalleeWitness.pays_in_callee_witness | tee build/axioms-model.txt
   echo "--"
   (cd lean && lake env lean Test3.lean)
   (cd model && lake env lean JoinTest.lean && lake env lean JoinFourTest.lean) | tee build/join.txt
@@ -92,10 +94,12 @@ if [ "${1:-}" != "--no-model" ]; then
 fi
 
 
-if [ "${HIS:-}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
+if [ "${HIS:-1}" = 1 ] && [ "${1:-}" != "--no-model" ]; then
   echo "== 10"
   build model His his.log
-  (cd model && lake env lean AxHis.lean) | tr '\n' ' ' | sed 's/$/\n/'
+  (cd model && lake env lean AxHis.lean) > build/axioms3.txt
+  python3 tool/axioms.py build/axioms3.txt Bytes.CalleeHis.pays_out_callee_his Bytes.CalleeHis.pays_in_callee_his \
+    Bytes.CalleeHis.metasOf_is_his Bytes.CalleeHis.instrStart_is_his Bytes.CalleeHis.tcData_is_his | tee build/axioms-his.txt
 fi
 if [ "${1:-}" != "--no-model" ]; then
   echo "== done"

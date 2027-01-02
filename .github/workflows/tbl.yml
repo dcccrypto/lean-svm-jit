@@ -71,7 +71,7 @@ jobs:
           cd r
           S=$(date +%s)
           set +e
-          OFFLINE=1 HIS=1 ERR_LINES=300 ERR_AFTER=80 bash run.sh > ../t.out 2>&1
+          OFFLINE=1 HIS=0 ERR_LINES=300 ERR_AFTER=80 bash run.sh > ../t.out 2>&1
           RC=$?
           E=$(date +%s)
           cut -c1-700 ../t.out | grep -v "rejected\|accepted" | tail -120

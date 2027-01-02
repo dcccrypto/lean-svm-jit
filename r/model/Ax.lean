@@ -7,6 +7,8 @@ import Witness
 import Works
 import WorksFour
 import Callee
+import CalleeFour
+import CalleeWitness
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -52,3 +54,8 @@ import Callee
 #print axioms Bytes.Callee.accepted_of_region
 #print axioms Bytes.Callee.bounds_pay
 #print axioms Bytes.Callee.ix_reads
+#print axioms Bytes.CalleeFour.pays_in_callee
+#print axioms Bytes.CalleeFour.accepted_of_region
+#print axioms Bytes.CalleeFour.bounds_four
+#print axioms Bytes.CalleeWitness.pays_out_callee_witness
+#print axioms Bytes.CalleeWitness.pays_in_callee_witness
