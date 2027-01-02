@@ -1,3 +1,5 @@
 import Bytes
 #print axioms Bytes.TransferChecked.transfer_checked_on_mainnet
 #print axioms Bytes.TransferChecked.blk225_is_transfer_checked
+#print axioms Bytes.TransferCheckedSelf.transfer_checked_self_on_mainnet
+#print axioms Bytes.TransferCheckedSelf.blk225_is_transfer_checked_self

@@ -46,7 +46,7 @@ def sameRes : Res → Res → Bool
   | _, _ => false
 
 def run (file label : String) (guard : ByteArray → Bool) (gen : GuestMem → ByteArray → Out)
-    (spec : ByteArray → Res) : IO Unit := do
+    (spec : ByteArray → Res) (vw : Out → Res := view) : IO Unit := do
   let f ← IO.FS.readBinFile "../build/token.so"
   unless f.data == Token.elf.data do
     throw (IO.userError "the Lean constant `elf` is not the file build/token.so")
@@ -72,7 +72,7 @@ def run (file label : String) (guard : ByteArray → Bool) (gen : GuestMem → B
           r == 0 && r0 == 0 && d.data == exp.data && st.cu == 200000 - Int64.ofNat cu.toNat!
         | .err c k, .goes _ => r0 != 0 && errR0 c k == r0
         | _, _ => false
-      let pass := guard inp && reachesB p st0 o && sameRes (view o) s && py
+      let pass := guard inp && reachesB p st0 o && sameRes (vw o) s && py
       match s with
       | .ok _ _ => nOk := nOk + 1
       | _ =>

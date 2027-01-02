@@ -48,12 +48,15 @@ echo "== 4"
 (cd lean && lake env lean Ax.lean && lake env lean Ax2.lean) > build/axioms.txt
 python3 tool/axioms.py build/axioms.txt Bytes.Transfer.transfer_on_mainnet Bytes.Transfer.blk225_is_transfer \
   Bytes.Transfer.blk225_ok Bytes.TransferChecked.entry_ok Bytes.TransferChecked.blk225_ok Bytes.rd8_write8 \
-  Bytes.TransferChecked.transfer_checked_on_mainnet Bytes.TransferChecked.blk225_is_transfer_checked
+  Bytes.TransferChecked.transfer_checked_on_mainnet Bytes.TransferChecked.blk225_is_transfer_checked \
+  Bytes.TransferCheckedSelf.entry_ok Bytes.TransferCheckedSelf.blk225_ok \
+  Bytes.TransferCheckedSelf.transfer_checked_self_on_mainnet Bytes.TransferCheckedSelf.blk225_is_transfer_checked_self
 
 echo "== 5"
 python3 tool/make_cases.py build/token.so lean/cases.txt 300
 python3 tool/make_cases.py build/token.so lean/cases2.txt 300 checked
-(cd lean && lake env lean Test.lean && lake env lean Test2.lean)
+python3 tool/make_cases.py build/token.so lean/cases3.txt 300 self
+(cd lean && lake env lean Test.lean && lake env lean Test2.lean && lake env lean Test4.lean)
 
 if [ "${1:-}" != "--no-model" ]; then
   echo "== 6"
@@ -66,7 +69,9 @@ if [ "${1:-}" != "--no-model" ]; then
   python3 tool/axioms.py build/axioms2.txt Bytes.Rule.token_rule_on_mainnet Bytes.Rule.token_rule_on_mainnet_of_invariant \
     Bytes.Rule.token_rule_all_accounts \
     Bytes.Rule.t_f_m Bytes.Rule.token_rule_of_spec Bytes.Rule.t_f_s \
-    Bytes.Rule.hyps_of_invariant Bytes.TransferChecked.spec_ends
+    Bytes.Rule.hyps_of_invariant Bytes.TransferChecked.spec_ends \
+    Bytes.RuleSelf.token_rule_all_accounts Bytes.RuleSelf.token_rule_on_mainnet_of_invariant \
+    Bytes.RuleSelf.token_rule_of_spec Bytes.RuleSelf.hyps_of_invariant Bytes.TransferCheckedSelf.spec_ends
   echo "--"
   (cd lean && lake env lean Test3.lean)
 

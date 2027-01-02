@@ -25,7 +25,23 @@ s/else if key inp 10520 ≠ key inp 96 then .err 0 3/else if key inp 10528 ≠ k
 s/def decimals (inp : ByteArray) : UInt64 := rd .b1 inp ((pad inp).toNat + 41793)/def decimals (inp : ByteArray) : UInt64 := rd .b1 inp ((pad inp).toNat + 41794)/
 s/if rd .b8 inp 217 < amount inp then .err 0 1 else finish inp (delegateUsed inp)/if rd .b8 inp 217 < amount inp then .err 0 1 else finish inp inp/
 LIST
+run Bytes/TransferCheckedSelfSpec.lean <<'LIST'
+s/else if decimals inp ≠ rd .b1 inp 10644 then .err 0 18/else if decimals inp ≠ rd .b1 inp 10644 then .err 0 3/
+s/def amount (inp : ByteArray) : UInt64 := rd .b8 inp 31457/def amount (inp : ByteArray) : UInt64 := rd .b8 inp 31458/
+s/def signed (inp : ByteArray) (k : Res) : Res := if rd .b1 inp 9 = 0 then .err 7 0 else k/def signed (inp : ByteArray) (k : Res) : Res := if rd .b1 inp 10 = 0 then .err 7 0 else k/
+s/if key inp 128 ≠ key inp 16 then .err 0 4 else signed inp (finish (amount inp) inp inp)/if key inp 128 ≠ key inp 16 then .err 0 4 else finish (amount inp) inp inp/
+s/if rd .b8 inp 31448 + 0xffffffffffffffff < 9 then .err 0 12/if rd .b8 inp 31448 + 0xffffffffffffffff < 8 then .err 0 12/
+s/def delegatePath (inp : ByteArray) : Res := signed inp (delegateSpend (amount inp) inp)/def delegatePath (inp : ByteArray) : Res := signed inp (finish (amount inp) inp inp)/
+s/else if rd .b1 inp 168 = 1 ∧ key inp 172 = key inp 16 then delegatePath inp/else if rd .b1 inp 168 = 1 ∧ key inp 172 = key inp 128 then delegatePath inp/
+LIST
 else
+run RuleSelf.lean <<'LIST'
+s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/
+s/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 16 ∈ signers)/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 128 ∈ signers)/
+s/          (∀ k, k ≠ kS → k ≠ kD → ch'.accts k = ch.accts k) →/          True →/
+s/    (nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → a = 0)/    (nat : aD.splIsNative ≠ 0 → rd .b1 inp 205 ≠ 1 → a = a)/
+s/(hc : (218 : Int) ≤ c.toInt)/(hc : (217 : Int) ≤ c.toInt)/
+LIST
 run Rule.lean <<'LIST'
 s/(∃ d, view o = .ok 0 d ∧/(∃ d, view o = .ok 1 d ∧/
 s/(noWrap : (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 64)/(noWrap : (rd .b8 inp 21088).toNat + (amount inp).toNat < 2 ^ 65)/

@@ -108,6 +108,68 @@ if mode =="checked":
         if r ()<.10 :o ["mint_key"]=flip (mint ,rnd .randrange (4 ))
         if r ()<.08 :o ["prog_m"]=rnd .choice ([k ("x"),flip (TOKEN ,rnd .randrange (4 ))])
         return o 
+if mode =="self":
+    import inputs 
+    vault =k ("vault")
+    def case (**o ):return inputs .transfer_checked_self (**o )[0 ]
+    dl =dict (dtag =[1 ,0 ,0 ,0 ],delegate =vault ,owner_s =k ("someone"))
+    hand ={
+    "plain":{},"insufficient":dict (amt_s =100 ),"not_signer":dict (signer =0 ),"zero":dict (amt =0 ),
+    "zero_foreign_src":dict (amt =0 ,prog_s =k ("x")),"zero_foreign_dst":dict (amt =0 ,prog_d =k ("x")),
+    "dst_wraps":dict (amt_d =M64 -5 ),"mint_differs":dict (mint_s =k ("other")),"mint_dst_differs":dict (mint_d =k ("other")),
+    "frozen_src":dict (state_s =2 ),"frozen_dst":dict (state_d =2 ),"uninit_src":dict (state_s =0 ),
+    "uninit_dst":dict (state_d =0 ),"state3":dict (state_s =3 ),"state3_dst":dict (state_d =3 ),
+    "not_owner":dict (owner_s =k ("eve")),
+    "delegate":dict (dl ,delegated =500 ),"delegate_exact":dict (dl ,delegated =300 ),
+    "delegate_short":dict (dl ,delegated =299 ),"delegate_tag_1100":dict (dl ,dtag =[1 ,1 ,0 ,0 ],delegated =500 ),
+    "delegate_zero_zero":dict (dl ,delegated =0 ,amt =0 ),"delegate_not_signer":dict (dl ,delegated =500 ,signer =0 ),
+    "delegate_and_owner":dict (dtag =[1 ,0 ,0 ,0 ],delegate =vault ,delegated =500 ),
+    "delegate_and_owner_short":dict (dtag =[1 ,0 ,0 ,0 ],delegate =vault ,delegated =299 ),
+    "native":dict (ntag_s =[1 ,0 ,0 ,0 ],ntag_d =[1 ,0 ,0 ,0 ],lam_s =5000 ,amt_s =3000 ),
+    "native_src_only":dict (ntag_s =[1 ,0 ,0 ,0 ],lam_s =5000 ,amt_s =3000 ),
+    "native_dst_only":dict (ntag_d =[1 ,0 ,0 ,0 ]),
+    "native_lamports_wrap":dict (ntag_s =[1 ,0 ,0 ,0 ],ntag_d =[1 ,0 ,0 ,0 ],lam_s =100 ),
+    "native_tag_2000":dict (ntag_s =[2 ,0 ,0 ,0 ],lam_s =5000 ),
+    "zero_readonly":dict (amt =0 ,w_s =0 ,w_d =0 ),"readonly_src":dict (w_s =0 ),"readonly_dst":dict (w_d =0 ),
+    "native_dst_backed":dict (ntag_d =[1 ,0 ,0 ,0 ],lam_d =2039285 ),
+    "native_dst_lamports_wrap":dict (ntag_s =[1 ,0 ,0 ,0 ],ntag_d =[1 ,0 ,0 ,0 ],lam_s =5000 ,amt_s =3000 ,lam_d =M64 -99 ),
+    "native_uncovered_src":dict (ntag_s =[1 ,0 ,0 ,0 ],ntag_d =[1 ,0 ,0 ,0 ],lam_s =100 ,lam_d =M64 -199 ),
+    "ix_longer":dict (ix_tail =b"\x07\x07\x07"),"ix_9_bytes":dict (ix_raw =bytes ([12 ])+bytes (8 )),
+    "ix_1_byte":dict (ix_raw =bytes ([12 ])),
+    "dec_differs":dict (dec =5 ),"mint_uninit":dict (mint_init =0 ),"mint_other_key":dict (mint_key =k ("other")),
+    "mint_foreign":dict (prog_m =k ("x")),"mint_dec_9":dict (mint_dec =9 ,dec =9 ),"mint_init_2":dict (mint_init =2 ),
+    }
+    def randomcase ():
+        o ={}
+        r =rnd .random 
+        if r ()<.25 :o ["state_s"]=rnd .choice ([0 ,1 ,2 ,3 ,255 ])
+        if r ()<.25 :o ["state_d"]=rnd .choice ([0 ,1 ,2 ,3 ,255 ])
+        o ["amt_s"]=rnd .choice ([0 ,1 ,300 ,1000 ,M64 ,rnd .getrandbits (64 )])
+        o ["amt_d"]=rnd .choice ([0 ,5 ,M64 ,M64 -299 ,rnd .getrandbits (64 )])
+        o ["amt"]=rnd .choice ([0 ,1 ,300 ,300 ,1000 ,M64 ,rnd .getrandbits (64 )])
+        if r ()<.15 :o ["mint_s"]=flip (mint ,rnd .randrange (4 ))
+        if r ()<.10 :o ["mint_d"]=flip (mint ,rnd .randrange (4 ))
+        if r ()<.5 :
+            o ["dtag"]=rnd .choice ([[1 ,0 ,0 ,0 ],[1 ,0 ,0 ,0 ],[0 ,0 ,0 ,0 ],[2 ,0 ,0 ,0 ],[1 ,5 ,0 ,0 ]])
+            o ["delegate"]=rnd .choice ([vault ,vault ,flip (vault ,rnd .randrange (4 )),k ("dave")])
+            o ["delegated"]=rnd .choice ([0 ,299 ,300 ,1000 ,M64 ,o ["amt"],rnd .getrandbits (64 )])
+        if r ()<.4 :o ["owner_s"]=rnd .choice ([flip (vault ,rnd .randrange (4 )),k ("someone")])
+        if r ()<.2 :o ["signer"]=0 
+        if r ()<.3 :
+            o ["ntag_s"]=rnd .choice ([[1 ,0 ,0 ,0 ],[0 ,0 ,0 ,0 ],[2 ,0 ,0 ,0 ],[1 ,9 ,0 ,0 ]])
+            o ["ntag_d"]=rnd .choice ([[1 ,0 ,0 ,0 ],[0 ,0 ,0 ,0 ]])
+            o ["lam_s"]=rnd .choice ([0 ,100 ,2039280 ,M64 ]);o ["lam_d"]=rnd .choice ([0 ,2039280 ,M64 ])
+        if r ()<.15 :o ["prog_s"]=rnd .choice ([k ("x"),flip (TOKEN ,rnd .randrange (4 ))])
+        if r ()<.15 :o ["prog_d"]=rnd .choice ([k ("x"),flip (TOKEN ,rnd .randrange (4 ))])
+        if r ()<.08 :o ["w_s"]=0 
+        if r ()<.08 :o ["w_d"]=0 
+        if r ()<.12 :o ["dec"]=rnd .choice ([0 ,5 ,7 ,255 ])
+        if r ()<.08 :o ["mint_init"]=rnd .choice ([0 ,2 ])
+        if r ()<.10 :o ["mint_key"]=flip (mint ,rnd .randrange (4 ))
+        if r ()<.08 :o ["prog_m"]=rnd .choice ([k ("x"),flip (TOKEN ,rnd .randrange (4 ))])
+        if r ()<.05 :o ["ix_raw"]=bytes ([12 ])+bytes (rnd .randrange (0 ,9 ))
+        elif r ()<.05 :o ["ix_tail"]=bytes (rnd .randrange (1 ,9 ))
+        return o 
 cases =list (hand .items ())+[(f"rnd{i }",randomcase ())for i in range (n )]
 stats ={}
 with open (sys .argv [2 ],"w")as f :

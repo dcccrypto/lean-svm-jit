@@ -56,4 +56,5 @@ def transfer_checked_self (**o ):
     dict (key =g ("mint_key",mint ),owner =g ("prog_m",TOKEN ),lamports =1461600 ,data =g ("mint_data",mintacc (decimals =g ("mint_dec",6 ),init =g ("mint_init",1 )))),
     dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =g ("w_d",1 )),
     ("dup",0 )]
-    return serialize (accs ,bytes ([12 ])+struct .pack ("<Q",g ("amt",300 ))+bytes ([g ("dec",6 )])+g ("ix_tail",b""),TOKEN )
+    ix =g ("ix_raw",bytes ([12 ])+struct .pack ("<Q",g ("amt",300 ))+bytes ([g ("dec",6 )])+g ("ix_tail",b""))
+    return serialize (accs ,ix ,TOKEN )

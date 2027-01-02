@@ -10,3 +10,6 @@ import Bytes.TransferCheckedSpec
 import Bytes.TransferCheckedFacts
 import Bytes.Check
 import Bytes.TransferCheckedSelf
+import Bytes.Move
+import Bytes.TransferCheckedSelfSpec
+import Bytes.TransferCheckedSelfFacts
