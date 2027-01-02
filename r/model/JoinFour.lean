@@ -184,12 +184,22 @@ structure Serialized (c : Chain) (kS kM kD kA : Pubkey) (signers : List Pubkey) 
   mint : Slot inp 10512 (c.acctOrEmpty kM)
   auth : Slot inp 31440 (c.acctOrEmpty kA)
 
-theorem serialized_four (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray)
+structure SerializedIx (c : Chain) (kM kA : Pubkey) (signers : List Pubkey) (ix inp : ByteArray) : Prop where
+  signer : inp.get! 31441 = if signers.contains kA then 1 else 0
+  authKey : pk inp 31448 = kA
+  mintKey : pk inp 10520 = kM
+  padEq : (pad inp).toNat = padOf (c.acctOrEmpty kA).data.size
+  ixByte : ∀ i, i < ix.size →
+    byteArrayRead ix i = inp.get! (padOf (c.acctOrEmpty kA).data.size + 41784 + i)
+
+theorem serialized_four_both (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signers : List Pubkey)
+    (ix : ByteArray)
     (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD) (hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD ≠ kA)
     (sizeS : (c.acctOrEmpty kS).data.size = 165) (sizeM : (c.acctOrEmpty kM).data.size = 82)
     (sizeD : (c.acctOrEmpty kD).data.size = 165) (sizeA : (c.acctOrEmpty kA).data.size ≤ 10485760)
     (ix10 : 10 ≤ ix.size) (ixSmall : ix.size < 2 ^ 32) (tag : byteArrayRead ix 0 = 12) :
-    Serialized c kS kM kD kA signers (fourRegion c kS kM kD kA wM wA signers ix) := by
+    Serialized c kS kM kD kA signers (fourRegion c kS kM kD kA wM wA signers ix) ∧
+      SerializedIx c kM kA signers ix (fourRegion c kS kM kD kA wM wA signers ix) := by
   have hspecs := four_specs c kS kM kD kA wM wA signers hSM hSD hMD hSA hMA hDA
   have hPle : padOf (c.acctOrEmpty kA).data.size ≤ (c.acctOrEmpty kA).data.size + 7 := by
     unfold padOf
@@ -298,13 +308,23 @@ theorem serialized_four (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signe
         (by omega)
     rw [hspecs, p4, e, tag] at h
     exact h
+  have hixs : ∀ i, i < ix.size → (serializeTx c (fourMetas kS kM kD kA wM wA) signers ix splTokenProgId).mem
+      (ACC_MEM_LO + UInt64.ofNat (padOf (c.acctOrEmpty kA).data.size + 41784 + i)) = byteArrayRead ix i := by
+    intro i hi
+    have h := serializeTx_ix_byte c (fourMetas kS kM kD kA wM wA) signers ix splTokenProgId hNW (i := i) hi
+    have e : ACC_MEM_LO + UInt64.ofNat (padOf (c.acctOrEmpty kA).data.size + 41776) + 8 + UInt64.ofNat i =
+        ACC_MEM_LO + UInt64.ofNat (padOf (c.acctOrEmpty kA).data.size + 41784 + i) :=
+      adr_to2 (padOf (c.acctOrEmpty kA).data.size + 41776) 8 i (padOf (c.acctOrEmpty kA).data.size + 41784 + i)
+        (by omega)
+    rw [hspecs, p4, e] at h
+    exact h
   have A : Agree (serializeTx c (fourMetas kS kM kD kA wM wA) signers ix splTokenProgId)
       (fourRegion c kS kM kD kA wM wA signers ix) (padOf (c.acctOrEmpty kA).data.size + 41816 + ix.size) :=
     region_agree _ _
   have hsz : (fourRegion c kS kM kD kA wM wA signers ix).size = padOf (c.acctOrEmpty kA).data.size + 41816 + ix.size :=
     region_size _ _
   generalize fourRegion c kS kM kD kA wM wA signers ix = inp at A hsz ⊢
-  generalize serializeTx c (fourMetas kS kM kD kA wM wA) signers ix splTokenProgId = s at V hdS hdD hdM hdA hix A
+  generalize serializeTx c (fourMetas kS kM kD kA wM wA) signers ix splTokenProgId = s at V hdS hdD hdM hdA hix hixs A
 
   have v0 := V.slotsValid 0 (show 0 < 4 from by omega)
   have v1 := V.slotsValid 1 (show 1 < 4 from by omega)
@@ -316,8 +336,9 @@ theorem serialized_four (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signe
   rw [p3] at v3
   obtain ⟨_, _, _, owS, lamS, lenS⟩ :=
     full_bytes (o := 8) (spec := full c (fourMetas kS kM kD kA wM wA) signers kS) A (by omega) v0 rfl
-  obtain ⟨mM, _, _, owM, lamM, lenM⟩ :=
+  obtain ⟨mM, _, kkM, owM, lamM, lenM⟩ :=
     full_bytes (o := 10512) (spec := full c (fourMetas kS kM kD kA wM wA) signers kM) A (by omega) v1 rfl
+  have kkM' : pk inp 10520 = kM := kkM
   obtain ⟨mD, _, _, owD, lamD, lenD⟩ :=
     full_bytes (o := 20936) (spec := full c (fourMetas kS kM kD kA wM wA) signers kD) A (by omega) v2 rfl
   obtain ⟨mA, sgA, kkA, owA, lamA, lenA⟩ :=
@@ -406,7 +427,9 @@ theorem serialized_four (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signe
     slot_pre (o := 10512) (a := c.acctOrEmpty kM) A (by omega) owM lamM lenM hdM
   have hA : Slot inp 31440 (c.acctOrEmpty kA) :=
     slot_pre (o := 31440) (a := c.acctOrEmpty kA) A (by omega) owA lamA lenA hdA
-  refine ⟨G, hAS, hAD, fun h9 => ?_, ?_, ?_, q2, q6, hM, hA⟩
+  refine ⟨⟨G, hAS, hAD, fun h9 => ?_, ?_, ?_, q2, q6, hM, hA⟩,
+    ⟨sgA', kkA', kkM', hP, fun i hi =>
+      (hixs i hi).symm.trans (A (padOf (c.acctOrEmpty kA).data.size + 41784 + i) (by omega))⟩⟩
   · rw [kkA']
     by_cases hc : signers.contains kA = true
     · exact List.contains_iff_mem.mp hc
@@ -417,6 +440,15 @@ theorem serialized_four (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signe
   · rw [kkA']
     exact owA'.symm
   · rw [kkA', lenA', ofNat_toNat _ (by omega)]
+
+theorem serialized_four (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray)
+    (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD) (hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD ≠ kA)
+    (sizeS : (c.acctOrEmpty kS).data.size = 165) (sizeM : (c.acctOrEmpty kM).data.size = 82)
+    (sizeD : (c.acctOrEmpty kD).data.size = 165) (sizeA : (c.acctOrEmpty kA).data.size ≤ 10485760)
+    (ix10 : 10 ≤ ix.size) (ixSmall : ix.size < 2 ^ 32) (tag : byteArrayRead ix 0 = 12) :
+    Serialized c kS kM kD kA signers (fourRegion c kS kM kD kA wM wA signers ix) :=
+  (serialized_four_both c kS kM kD kA wM wA signers ix hSM hSD hMD hSA hMA hDA sizeS sizeM sizeD sizeA ix10
+    ixSmall tag).1
 
 theorem four_accounts_join (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : ByteArray) (fp : Nat)
     (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)

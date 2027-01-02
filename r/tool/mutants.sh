@@ -71,6 +71,24 @@ s/view o = .ok 0 d ∧ rd .b8 d 160 = 750 ∧ rd .b8 d 21088 = 255 ∧/view o = 
 s/^def ixData : ByteArray := ByteArray.mk #\[12, 250, 0, 0, 0, 0, 0, 0, 0, 6\]/def ixData : ByteArray := ByteArray.mk #[12, 250, 0, 0, 0, 0, 0, 0, 0, 5]/
 s/  if i == 0 then 12 else if i == 32 then 11 else if i == 64 then 232/  if i == 0 then 12 else if i == 32 then 14 else if i == 64 then 232/
 s/^  { numRequiredSignatures := 2, numReadonlySigned := 0,/  { numRequiredSignatures := 1, numReadonlySigned := 0,/
+s/^      kMint kSrc 250 6 :=$/      kMint kSrc 251 6 :=/
+LIST
+run Works.lean <<'LIST'
+s/^    (hsig : kS ∈ signers)$/    (hsig : True)/
+s/^    (tag01 : (c.acctOrEmpty kS).splDelegateOpt = 0 ∨ (c.acctOrEmpty kS).splDelegateOpt = 1)$/    (tag01 : True)/
+s/(ixDec : byteArrayRead ix 9 = dec) :$/(ixDec : True) :/
+s/^      viewS o = .ok 0 d ∧$/      viewS o = .ok 1 d ∧/
+s/  debit : (c'.acctOrEmpty kS).splAmount.toNat + amt.toNat = (c.acctOrEmpty kS).splAmount.toNat/  debit : (c'.acctOrEmpty kS).splAmount.toNat = (c.acctOrEmpty kS).splAmount.toNat/
+s/^    (credit : (c.acctOrEmpty kD).splAmount.toNat + amt.toNat < 2 ^ 64)$/    (credit : True)/
+s/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kS amt dec)/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kD amt dec)/
+s/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → c'.accts k = c.accts k/  others : ∀ k, k ≠ kM → k ≠ kD → c'.accts k = c.accts k/
+LIST
+run WorksFour.lean <<'LIST'
+s/^    (hsig : kA ∈ signers)$/    (hsig : True)/
+s/^    (notMs : (c.acctOrEmpty kA).data.size = 355 →$/    (notMs : (c.acctOrEmpty kA).data.size = 356 →/
+s/^      view o = .ok 0 d ∧$/      view o = .ok 1 d ∧/
+s/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kA amt dec)/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kS amt dec)/
+s/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → k ≠ kA → c'.accts k = c.accts k/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → c'.accts k = c.accts k/
 LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/

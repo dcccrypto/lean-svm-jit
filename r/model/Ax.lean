@@ -5,6 +5,7 @@ import JoinFour
 import Field
 import Witness
 import Works
+import WorksFour
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -37,3 +38,9 @@ import Works
 #print axioms Bytes.Works.pay_out_works
 #print axioms Bytes.Works.region_accepts
 #print axioms Bytes.Works.paid_of_region
+#print axioms Bytes.Witness.pay_out_works_witness
+#print axioms Bytes.JoinFour.serialized_four_both
+#print axioms Bytes.WorksFour.four_accounts_works
+#print axioms Bytes.WorksFour.region_accepts
+#print axioms Bytes.WorksFour.paid_of_region
+#print axioms Bytes.Witness.four_accounts_works_witness

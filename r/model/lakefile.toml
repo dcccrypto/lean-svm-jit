@@ -12,4 +12,4 @@ rev = "b0afb6251806c138d244eee9cc485a2f3f67e682"
 
 [[lean_lib]]
 name = "Model"
-roots = ["Diff", "Rule", "RuleSelf", "Join", "JoinFour", "Field", "Witness", "Works"]
+roots = ["Diff", "Rule", "RuleSelf", "Join", "JoinFour", "Field", "Witness", "Works", "WorksFour"]

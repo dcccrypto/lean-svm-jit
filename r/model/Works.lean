@@ -320,7 +320,7 @@ theorem paid_of_region (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers :
         apply acctOrEmpty_some
         rw [aM, if_pos hw]
       rw [hsome]
-      exact slot_keep hpost S.mint (by omega) (by omega) (fun i h1 h2 => P3 i (by omega) (by omega)) kM eM
+      exact Join.slot_keep hpost S.mint (by omega) (by omega) (fun i h1 h2 => P3 i (by omega) (by omega)) kM eM
     · have hsame : (commitIx c (payMetas kS kM kD wM wA) signers sPost).acctOrEmpty kM = c.acctOrEmpty kM := by
         apply acctOrEmpty_congr
         rw [aM, if_neg hw]

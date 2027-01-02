@@ -1,7 +1,12 @@
 import Field
+import Works
+import WorksFour
 import Bytes.Check
 
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.TransferChecked Bytes.Rule Bytes.Join Bytes.JoinFour Bytes.Field
+open Bytes.Works (Paid pay_out_works)
+open Bytes.WorksFour (PaidBy four_accounts_works)
+open LeanSVM.Verify.ConstructiveChainAuto (SplTransferFacts)
 open LeanSVM (ACC_MEM_LO SvmState rentExemptMinBalance)
 open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead splTokenProgId TokenProgramRule Chain serializeTx commitIx
   CompiledIx SolanaMessage toTxAccMetas msgSigners SanitizedTx Ed25519Verifier Ed25519CryptoAssumptions
@@ -298,5 +303,52 @@ theorem pay_out_witness (sys : SyscallHandler) (isProgPda : Pubkey → Prop) :
       rw [Bool.and_eq_true] at hk'
       exact hk'
     exact ⟨p, o, d, hp, hr, hd, eq_of_beq hk2.1, eq_of_beq hk2.2, h⟩
+
+theorem pay_out_works_witness (sys : SyscallHandler) :
+    ∃ prog o d, load elf = .ok prog ∧
+      Reaches prog sys (mkSt 0 0x400000000 0 0 0 0 0 0 0 0 0x200001000 225 200000 #[] (Check.mem0 inputP)) o ∧
+      viewS o = .ok 0 d ∧
+      ∀ sPost : SvmState,
+        (∀ i, i < 31488 + ixData.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →
+        Paid chainP (commitIx chainP (payMetas kSrc kMint kDst false true) [kPayer, kSrc] sPost)
+          kSrc kMint kDst 250 := by
+  have facts : SplTransferFacts (chainP.acctOrEmpty kSrc) (chainP.acctOrEmpty kMint) (chainP.acctOrEmpty kDst)
+      kMint kSrc 250 6 :=
+    ⟨by native_decide, by native_decide, by native_decide, by native_decide, by native_decide, by native_decide,
+      by native_decide, by native_decide, by native_decide, by native_decide, by native_decide, by native_decide,
+      by native_decide, by native_decide, by native_decide, by native_decide, by native_decide, by native_decide,
+      by native_decide, by native_decide⟩
+  obtain ⟨p, o, d, hp, _, hr, hv, h⟩ :=
+    pay_out_works sys (Check.mem0 inputP) 200000 (Check.mem0 inputP).stack.data 4096 0 0 0 0 0 0 0 0 0
+      0x200001000 chainP kSrc kMint kDst false true [kPayer, kSrc] ixData 250 6
+      (by decide) (by decide) (by decide) facts (.inl (by native_decide)) (by native_decide)
+      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
+      (layout0 inputP) (frame0 inputP) (by native_decide)
+  exact ⟨p, o, d, hp, hr, hv, h⟩
+
+theorem four_accounts_works_witness (sys : SyscallHandler) :
+    ∃ prog o d, load elf = .ok prog ∧
+      Reaches prog sys (mkSt 0 0x400000000 0 0 0 0 0 0 0 0 0x200001000 225 200000 #[] (Check.mem0 input)) o ∧
+      view o = .ok 0 d ∧
+      ∀ sPost : SvmState,
+        (∀ i, i < padOf (chain.acctOrEmpty kPayer).data.size + 41816 + ixData.size →
+          sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →
+        PaidBy chain (commitIx chain (fourMetas kSrc kMint kDst kPayer false true) [kPayer] sPost)
+          kSrc kMint kDst kPayer 250 := by
+  have facts : SplTransferFacts (chain.acctOrEmpty kSrc) (chain.acctOrEmpty kMint) (chain.acctOrEmpty kDst)
+      kMint kPayer 250 6 :=
+    ⟨by native_decide, by native_decide, by native_decide, by native_decide, by native_decide, by native_decide,
+      by native_decide, by native_decide, by native_decide, by native_decide, by native_decide, by native_decide,
+      by native_decide, by native_decide, by native_decide, by native_decide, by native_decide, by native_decide,
+      by native_decide, by native_decide⟩
+  obtain ⟨p, o, d, hp, _, hr, hv, h⟩ :=
+    four_accounts_works sys (Check.mem0 input) 200000 (Check.mem0 input).stack.data 4096 0 0 0 0 0 0 0 0 0
+      0x200001000 chain kSrc kMint kDst kPayer false true [kPayer] ixData 250 6
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      facts (.inl (by native_decide)) (by native_decide) (by native_decide)
+      (fun h => absurd h (by native_decide))
+      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
+      (layout0 input) (frame0 input) (by native_decide)
+  exact ⟨p, o, d, hp, hr, hv, h⟩
 
 end Bytes.Witness
