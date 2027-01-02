@@ -8,7 +8,7 @@ for t in python3 git lake; do
 done
 mkdir -p build
 build() { # build DIR TARGET LOG
-  (cd "$1" && { lake build "$2" > "../build/$3" 2>&1 || { grep -A30 "error" "../build/$3" | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 "../build/$3")
+  (cd "$1" && { lake build "$2" > "../build/$3" 2>&1 || { grep -A${ERR_AFTER:-30} "error" "../build/$3" | head -${ERR_LINES:-80}; exit 1; }; } && tail -1 "../build/$3")
 }
 
 echo "== 1"

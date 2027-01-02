@@ -25,10 +25,10 @@ jobs:
           key: k3-${{ hashFiles('r/lean/Bytes/Step.lean', 'r/tool/blocks.py', 'r/tool/lift.py') }}
           restore-keys: k3-
       - name: s1
-        run: cd r && OFFLINE=1 ERR_LINES=400 bash run.sh --no-model 2>&1 | cut -c1-900
+        run: cd r && OFFLINE=1 ERR_LINES=600 ERR_AFTER=150 bash run.sh --no-model 2>&1 | cut -c1-900
       - name: s2
         if: always()
-        run: cd r && OFFLINE=1 ERR_LINES=500 bash run.sh 2>&1 | cut -c1-900 | awk '/^== 6/{p=1} p'
+        run: cd r && OFFLINE=1 ERR_LINES=600 ERR_AFTER=150 bash run.sh 2>&1 | cut -c1-900 | awk '/^== 6/{p=1} p'
       - name: s3
         if: always()
         run: cd r && bash ../n.sh

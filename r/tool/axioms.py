@@ -4,7 +4,7 @@ text =" ".join (open (sys .argv [1 ]).read ().split ())
 STD ={"propext","Classical.choice","Quot.sound"}
 TABLE ={"Bytes.Transfer.table_ok._native.native_decide.ax_1_1":"Transfer",
 "Bytes.TransferChecked.table_ok._native.native_decide.ax_1_1":"TransferChecked",
-"Bytes.TransferCheckedSelf.table_ok._native.native_decide.ax_1_1":"TransferChecked (source is its own authority)"}
+"Bytes.TransferCheckedSelf.table_ok._native.native_decide.ax_1_1":"T3"}
 found ,bad ={},[]
 for m in re .finditer (r"'([^']+)' depends on axioms: \[([^\]]*)\]",text ):
     found [m .group (1 )]=[a .strip ()for a in m .group (2 ).split (",")if a .strip ()]

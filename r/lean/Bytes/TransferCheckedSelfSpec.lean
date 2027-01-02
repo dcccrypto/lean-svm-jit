@@ -189,7 +189,7 @@ theorem v6351 (m : GuestMem) (inp : ByteArray) (c : Int64) (x10 : UInt64) (hq : 
   have k3 := fun (c : Int64) (x1 x7 x10 : UInt64) => v6961 m inp c x1 x7 x10 _ hu2
   unblockS [blk6351, k1, k2, k3, v7166]
   repeat' split
-  all_goals simp_all [-UInt64.not_lt, authPath, delegatePath, signed, delegateSpend, delegateUsed, amount]
+  all_goals simp_all [-UInt64.not_lt, authPath, delegatePath, signed, delegateSpend, delegateUsed, amount, key]
 
 def mintOk (inp : ByteArray) : Res :=
   if rd .b1 inp 10645 ≠ 1 then (if rd .b1 inp 10645 ≠ 0 then .err 3 0 else .err 9 0)
