@@ -20,13 +20,14 @@ theorem facts : SplTransferFacts (chainP.acctOrEmpty kSrc) (chainP.acctOrEmpty k
 theorem tag : (chainP.acctOrEmpty kSrc).splDelegateOpt = 0 := by native_decide
 
 theorem once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
-    s.lamportsPtr = a.lamportsPtr := by
+    s.lamportsPtr = a.lamportsPtr ∨
+      cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen = true := by
   intro s a first fourth
   have h0 : inv.infos[0]? = some (info 0 0 165 false true) := rfl
   have h3 : inv.infos[3]? = some (info 3 0 165 true false) := rfl
   obtain rfl : info 0 0 165 false true = s := Option.some.inj (h0.symm.trans first)
   obtain rfl : info 3 0 165 true false = a := Option.some.inj (h3.symm.trans fourth)
-  rfl
+  exact .inl rfl
 
 theorem pays_out_joins_witness :
     Presents mem inv splTokenProgId (CallRecord.transferCheckedData 250 6) (paysOut kSrc kMint kDst) chainP ∧
@@ -37,7 +38,8 @@ theorem pays_out_joins_witness :
       Answered mem' inv splTokenProgId (paysOut kSrc kMint kDst) chainP c1 ∧
       Transferred chainP c1 kMint kSrc kDst kSrc 250 := by
   obtain ⟨mem', c1, run, ran, lengths, returned⟩ :=
-    Bytes.Agrees.pays_out_joins presents (by decide) facts tag once
+    Bytes.Agrees.pays_out_joins (defaultCpiHandler_satisfies_cpiPolicyNested ReturnedWitness.caller) presents
+      (by decide) facts tag once
   exact ⟨presents, mem', c1, run, ran, lengths, returned,
     Bytes.CalleeHis.pays_out_answered presents (by decide) facts (.inl tag) ran lengths returned returned⟩
 
@@ -46,7 +48,8 @@ theorem pays_out_is_call_witness :
       TokenRan 218 (CallRecord.transferCheckedData 250 6) (paysOut kSrc kMint kDst) chainP c1 ∧
       AfterCall defaultCpiHandler splTokenProgId (CallRecord.transferCheckedData 250 6) (paysOut kSrc kMint kDst)
         chainP c1 :=
-  Bytes.Agrees.pays_out_is_call presents (by decide) facts tag once
+  Bytes.Agrees.pays_out_is_call (defaultCpiHandler_satisfies_cpiPolicyNested ReturnedWitness.caller) presents
+    (by decide) facts tag once
 
 end Bytes.AgreesWitness
 
@@ -79,7 +82,8 @@ theorem pays_in_joins_witness :
       Answered mem' inv splTokenProgId (paysIn kSrc kMint kDst kPayer) chain c1 ∧
       Transferred chain c1 kMint kSrc kDst kPayer 250 := by
   obtain ⟨mem', c1, run, ran, lengths, returned⟩ :=
-    Bytes.Agrees.pays_in_joins presents (by decide) (by decide) (by decide) (by decide) facts tag sizeA notMs
+    Bytes.Agrees.pays_in_joins (defaultCpiHandler_satisfies_cpiPolicyNested ReturnedWitnessIn.caller) presents
+      (by decide) (by decide) (by decide) (by decide) facts tag sizeA notMs
   exact ⟨presents, mem', c1, run, ran, lengths, returned,
     Bytes.CalleeHis.pays_in_answered presents (by decide) (by decide) (by decide) (by decide) facts (.inl tag)
       sizeA notMs ran lengths returned returned⟩
@@ -89,6 +93,7 @@ theorem pays_in_is_call_witness :
       TokenRan 153 (CallRecord.transferCheckedData 250 6) (paysIn kSrc kMint kDst kPayer) chain c1 ∧
       AfterCall defaultCpiHandler splTokenProgId (CallRecord.transferCheckedData 250 6)
         (paysIn kSrc kMint kDst kPayer) chain c1 :=
-  Bytes.Agrees.pays_in_is_call presents (by decide) (by decide) (by decide) (by decide) facts tag sizeA notMs
+  Bytes.Agrees.pays_in_is_call (defaultCpiHandler_satisfies_cpiPolicyNested ReturnedWitnessIn.caller) presents
+    (by decide) (by decide) (by decide) (by decide) facts tag sizeA notMs
 
 end Bytes.AgreesWitnessIn

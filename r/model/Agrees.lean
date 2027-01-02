@@ -262,9 +262,9 @@ theorem ran_untouched {budget : Int} {data : List UInt8} {accounts : List (Pubke
     (ran : TokenRan budget data accounts c c') (key : Pubkey)
     (free : ∀ signer, (key, true, signer) ∉ accounts) : c'.acctOrEmpty key = c.acctOrEmpty key := by
   obtain ⟨inner, linked, returns, signers, ix, post, -, -, -, -, -, rfl⟩ := ran
-  have readonly : metaIsWritable (metasOf accounts) key = false := by
+  have readonly : metaIsWritable (Bytes.Callee.metasOf accounts) key = false := by
     refine Bool.eq_false_iff.mpr fun writable => ?_
-    unfold metaIsWritable metasOf at writable
+    unfold metaIsWritable Bytes.Callee.metasOf at writable
     rw [List.any_eq_true] at writable
     obtain ⟨m, member, both⟩ := writable
     obtain ⟨⟨k, w, sg⟩, among, rfl⟩ := List.mem_map.mp member
@@ -272,13 +272,27 @@ theorem ran_untouched {budget : Int} {data : List UInt8} {accounts : List (Pubke
     obtain ⟨rfl, rfl⟩ := both
     exact free sg among
   unfold Chain.acctOrEmpty
-  rw [commitIx_readOnly_eq c (metasOf accounts) signers post readonly]
+  rw [commitIx_readOnly_eq c (Bytes.Callee.metasOf accounts) signers post readonly]
 
 theorem data_length (amt : UInt64) (dec : UInt8) :
     (LeanSVM.Verify.CallRecord.transferCheckedData amt dec).length = 10 := by
   first
     | rfl
     | exact (congrArg List.length (Bytes.CalleeHis.tcData_is_his amt dec)).symm.trans rfl
+
+theorem shows_op {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey}
+    {accounts : List (Pubkey × Bool × Bool)} {c : Chain} {amt : UInt64} {dec : UInt8}
+    (presents : Presents mem inv program (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) accounts c) :
+    mem inv.dataPtr = 12 := by
+  have length : inv.dataLen.toNat = 10 := by
+    have h := congrArg List.length presents.data
+    rw [bytes_length] at h
+    exact h.trans (data_length amt dec)
+  have bytes := presents.data
+  rw [length] at bytes
+  change mem inv.dataPtr :: memReadBytes mem (inv.dataPtr + 1) 9 =
+    12 :: (LeanSVM.Verify.u64ToLeBytes amt ++ [dec]) at bytes
+  injection bytes with op rest
 
 theorem pays_out_agrees {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
@@ -520,8 +534,10 @@ theorem pays_out_agrees {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c :
     exact dstBytes k (by omega)
   · first | exact absurd writable Bool.false_ne_true | exact absurd writable (by simp)
 
-theorem pays_out_after_call {c c2 : Chain} {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
-    (called : AfterCall defaultCpiHandler splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+theorem pays_out_after_call {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {c c2 : Chain} {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
+    (called : AfterCall cpi splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysOut vault mint dest) c c2)
     (hVD : vault ≠ dest)
     (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
@@ -532,6 +548,7 @@ theorem pays_out_after_call {c c2 : Chain} {vault mint dest : Pubkey} {amt : UIn
         LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty key)) ∧
       Transferred c c2 mint vault dest vault amt := by
   obtain ⟨mem, inv, mem', shown, run, others, answered⟩ := called
+  have run := (policy.token_call shown.program (by rw [shows_op shown]; decide)).symm.trans run
   obtain ⟨c1, ran, lengths, returned⟩ := pays_out_agrees shown run hVD facts plain
   have len : inv.infos.length = 4 := by
     have h := congrArg List.length shown.infos
@@ -571,8 +588,10 @@ theorem pays_out_after_call {c c2 : Chain} {vault mint dest : Pubkey} {amt : UIn
   rw [others key free, ran_untouched ran key free]
 
 theorem signs_of_same {mem : UInt64 → UInt8} {inv : CpiInvocation} {s a : CpiAccountInfo}
-    (keys : memReadPubkey mem s.keyPtr = memReadPubkey mem a.keyPtr) (one : s.lamportsPtr = a.lamportsPtr)
-    (i : Nat) : cpiCalleeIsSigner mem inv i s = cpiCalleeIsSigner mem inv i a := by
+    (keys : memReadPubkey mem s.keyPtr = memReadPubkey mem a.keyPtr)
+    (one : s.lamportsPtr = a.lamportsPtr ∨
+      cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen = true)
+    (i : Nat) (signs : cpiCalleeIsSigner mem inv i a = true) : cpiCalleeIsSigner mem inv i s = true := by
   have same : memReadBytes mem s.keyPtr 32 = memReadBytes mem a.keyPtr 32 := by
     rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, keys]
   have eq : ∀ p, memEq32 mem s.keyPtr p = memEq32 mem a.keyPtr p := fun p => by
@@ -580,23 +599,37 @@ theorem signs_of_same {mem : UInt64 → UInt8} {inv : CpiInvocation} {s a : CpiA
   have seeds : cpiSignedBySeeds mem inv.callerProgramId s.keyPtr inv.seedsPtr inv.seedsLen =
       cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen :=
     cpiSignedBySeeds_of_same_key same
-  have privileges : cpiCallerPrivileges inv.callerSlotPrivileges mem s =
-      cpiCallerPrivileges inv.callerSlotPrivileges mem a := by
+  rcases one with one | seeded
+  · have privileges : cpiCallerPrivileges inv.callerSlotPrivileges mem s =
+        cpiCallerPrivileges inv.callerSlotPrivileges mem a := by
+      first
+        | (unfold cpiCallerPrivileges; rw [one])
+        | simp only [cpiCallerPrivileges, one]
+    have both : cpiCalleeIsSigner mem inv i s = cpiCalleeIsSigner mem inv i a := by
+      unfold cpiCalleeIsSigner
+      simp only [eq, seeds, privileges]
+    exact both.trans signs
+  · unfold cpiCalleeIsSigner at signs ⊢
+    simp only [eq, seeds, seeded, Bool.or_true] at signs ⊢
     first
-      | (unfold cpiCallerPrivileges; rw [one])
-      | simp only [cpiCallerPrivileges, one]
-  unfold cpiCalleeIsSigner
-  simp only [eq, seeds, privileges]
+      | exact signs
+      | simpa using signs
 
-theorem pays_out_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+theorem pays_out_accepts {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
     (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysOut vault mint dest) c)
     (hVD : vault ≠ dest)
     (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
     (once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
-      s.lamportsPtr = a.lamportsPtr) :
-    ∃ mem' : UInt64 → UInt8, defaultCpiHandler mem inv = (0, mem') := by
+      s.lamportsPtr = a.lamportsPtr ∨
+        cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen = true) :
+    ∃ mem' : UInt64 → UInt8, cpi mem inv = (0, mem') ∧
+      cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
+      cpiLamportsBalanced mem mem' inv = true ∧
+      (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat := by
   have hVM : vault ≠ mint := Bytes.Ran.keys_differ facts.srcSize facts.mintSize (by decide)
   have hMD : mint ≠ dest := Bytes.Ran.keys_differ facts.mintSize facts.dstSize (by decide)
 
@@ -681,7 +714,7 @@ theorem pays_out_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Cha
   have signsA : cpiCalleeIsSigner mem inv 3 a = true :=
     (presents.privileges 3 _ a rfl (by rw [infos]; rfl)).2 rfl
   have signs : cpiCalleeIsSigner mem inv 3 s = true :=
-    (signs_of_same (sAt.key.trans aAt.key.symm) (once s a (by rw [infos]; rfl) (by rw [infos]; rfl)) 3).trans signsA
+    signs_of_same (sAt.key.trans aAt.key.symm) (once s a (by rw [infos]; rfl) (by rw [infos]; rfl)) 3 signsA
   have so : memEq32 mem s.ownerPtr inv.progKeyPtr = true :=
     (memEq32_iff_memReadPubkey ..).mpr (by rw [sAt.owner, program, facts.srcOwner])
   have mo : memEq32 mem m.ownerPtr inv.progKeyPtr = true :=
@@ -765,40 +798,71 @@ theorem pays_out_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Cha
   obtain ⟨run, -, -⟩ := defaultCpiHandler_splTransferChecked_succeeds mem inv s
     { m with infoPtr := infoPtr, keyPtr := keyPtr } d s [] token long op resolved writeSrc writeDst signs so mo do_ ss
     ds ms mi mdec sst dst_ smint sdmint srcPlain dstPlain owns unmatched notSelf apart srcFits dstFits bal room
-  exact ⟨_, run⟩
 
-theorem pays_out_joins {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+  have small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN :=
+      fun info listed _ => by
+    have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
+    have mLen : m.dataLen.toNat = 82 := mAt.size.trans facts.mintSize
+    have aLen := aAt.size
+    have srcSize := facts.srcSize
+    refine UInt64.le_iff_toNat_le.mpr ?_
+    rw [infos] at listed
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+    rcases listed with rfl | rfl | rfl | rfl <;> omega
+  refine ⟨_, (policy.token_call presents.program (by rw [op]; decide)).trans run,
+    presents.within_limits small fun x outside => ?_⟩
+  have one : ¬ inSpan (s.dataPtr + 64) 8 x := fun inside => outside s sMember (by
+    have low := inside.1
+    have high := inside.2
+    unfold inSpanNat
+    omega)
+  have two : ¬ inSpan (d.dataPtr + 64) 8 x := fun inside => outside d dMember (by
+    have low := inside.1
+    have high := inside.2
+    unfold inSpanNat
+    omega)
+  show memWriteU64 (memWriteU64 mem (s.dataPtr + 64) _) (d.dataPtr + 64) _ x = mem x
+  rw [memWriteU64_outside _ _ _ _ dstFits two, memWriteU64_outside _ _ _ _ srcFits one]
+
+theorem pays_out_joins {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
     (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysOut vault mint dest) c)
     (hVD : vault ≠ dest)
     (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
     (plain : (c.acctOrEmpty vault).splDelegateOpt = 0)
     (once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
-      s.lamportsPtr = a.lamportsPtr) :
-    ∃ (mem' : UInt64 → UInt8) (c1 : Chain), defaultCpiHandler mem inv = (0, mem') ∧
+      s.lamportsPtr = a.lamportsPtr ∨
+        cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen = true) :
+    ∃ (mem' : UInt64 → UInt8) (c1 : Chain), cpi mem inv = (0, mem') ∧
       TokenRan 218 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysOut vault mint dest) c c1 ∧
       (∀ (i : Nat) (info : CpiAccountInfo), inv.infos[i]? = some info →
         memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen) ∧
       Answered mem' inv splTokenProgId (paysOut vault mint dest) c c1 := by
-  obtain ⟨mem', accepted⟩ := pays_out_accepts presents hVD facts once
-  obtain ⟨c1, ran, rest⟩ := pays_out_agrees presents accepted hVD facts plain
+  obtain ⟨mem', accepted, -⟩ := pays_out_accepts policy presents hVD facts once
+  have model := (policy.token_call presents.program (by rw [shows_op presents]; decide)).symm.trans accepted
+  obtain ⟨c1, ran, rest⟩ := pays_out_agrees presents model hVD facts plain
   exact ⟨mem', c1, accepted, ran, rest⟩
 
-theorem pays_out_is_call {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+theorem pays_out_is_call {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {vault mint dest : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
     (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysOut vault mint dest) c)
     (hVD : vault ≠ dest)
     (facts : SplTransferFacts (c.acctOrEmpty vault) (c.acctOrEmpty mint) (c.acctOrEmpty dest) mint vault amt dec)
     (plain : (c.acctOrEmpty vault).splDelegateOpt = 0)
     (once : ∀ s a : CpiAccountInfo, inv.infos[0]? = some s → inv.infos[3]? = some a →
-      s.lamportsPtr = a.lamportsPtr) :
+      s.lamportsPtr = a.lamportsPtr ∨
+        cpiSignedBySeeds mem inv.callerProgramId a.keyPtr inv.seedsPtr inv.seedsLen = true) :
     ∃ c1 : Chain,
       TokenRan 218 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysOut vault mint dest) c c1 ∧
-      AfterCall defaultCpiHandler splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      AfterCall cpi splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
         (paysOut vault mint dest) c c1 := by
-  obtain ⟨mem', c1, accepted, ran, -, answered⟩ := pays_out_joins presents hVD facts plain once
+  obtain ⟨mem', c1, accepted, ran, -, answered⟩ := pays_out_joins policy presents hVD facts plain once
   exact ⟨c1, ran, mem, inv, mem', presents, accepted, fun key free => ran_untouched ran key free, answered⟩
 
 theorem resolved_in {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
@@ -1116,8 +1180,10 @@ theorem pays_in_agrees {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : 
     exact dstBytes k (by omega)
   · first | exact absurd writable Bool.false_ne_true | exact absurd writable (by simp)
 
-theorem pays_in_after_call {c c2 : Chain} {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
-    (called : AfterCall defaultCpiHandler splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+theorem pays_in_after_call {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {c c2 : Chain} {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
+    (called : AfterCall cpi splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysIn source mint vault authority) c c2)
     (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
     (facts : SplTransferFacts (c.acctOrEmpty source) (c.acctOrEmpty mint) (c.acctOrEmpty vault) mint authority
@@ -1133,6 +1199,7 @@ theorem pays_in_after_call {c c2 : Chain} {source mint vault authority : Pubkey}
         LeanSVM.Verify.CpiAccountSnapshot.of (c1.acctOrEmpty key)) ∧
       Transferred c c2 mint source vault authority amt := by
   obtain ⟨mem, inv, mem', shown, run, others, answered⟩ := called
+  have run := (policy.token_call shown.program (by rw [shows_op shown]; decide)).symm.trans run
   obtain ⟨c1, ran, lengths, returned⟩ := pays_in_agrees shown run hSV hSA hMA hVA facts plain sizeA notMs
   have len : inv.infos.length = 4 := by
     have h := congrArg List.length shown.infos
@@ -1172,14 +1239,16 @@ theorem pays_in_after_call {c c2 : Chain} {source mint vault authority : Pubkey}
     · exact absurd listed List.not_mem_nil
   rw [others key free, ran_untouched ran key free]
 
-theorem pays_in_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
-    {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
-    (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
-      (paysIn source mint vault authority) c)
+theorem pays_in_accepts {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {c : Chain} {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
     (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
     (facts : SplTransferFacts (c.acctOrEmpty source) (c.acctOrEmpty mint) (c.acctOrEmpty vault) mint authority
-      amt dec) :
-    ∃ mem' : UInt64 → UInt8, defaultCpiHandler mem inv = (0, mem') := by
+      amt dec)
+    (sizeA : (c.acctOrEmpty authority).data.size ≤ 10485760) :
+    Accepts cpi splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      (paysIn source mint vault authority) c := by
+  intro mem inv presents
   have hSM : source ≠ mint := Bytes.Ran.keys_differ facts.srcSize facts.mintSize (by decide)
   have hMV : mint ≠ vault := Bytes.Ran.keys_differ facts.mintSize facts.dstSize (by decide)
 
@@ -1348,10 +1417,34 @@ theorem pays_in_accepts {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chai
   obtain ⟨run, -, -⟩ := defaultCpiHandler_splTransferChecked_succeeds mem inv s
     { m with infoPtr := infoPtr, keyPtr := keyPtr } d q [] token long op resolved writeSrc writeDst signs so mo do_ ss
     ds ms mi mdec sst dst_ smint sdmint srcPlain dstPlain owns unmatched notSelf apart srcFits dstFits bal room
-  exact ⟨_, run⟩
 
-theorem pays_in_joins {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+  have small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN :=
+      fun info listed _ => by
+    have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
+    have mLen : m.dataLen.toNat = 82 := mAt.size.trans facts.mintSize
+    have aLen := aAt.size
+    refine UInt64.le_iff_toNat_le.mpr ?_
+    rw [infos] at listed
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+    rcases listed with rfl | rfl | rfl | rfl <;> omega
+  refine ⟨_, (policy.token_call presents.program (by rw [op]; decide)).trans run,
+    presents.within_limits small fun x outside => ?_⟩
+  have one : ¬ inSpan (s.dataPtr + 64) 8 x := fun inside => outside s sMember (by
+    have low := inside.1
+    have high := inside.2
+    unfold inSpanNat
+    omega)
+  have two : ¬ inSpan (d.dataPtr + 64) 8 x := fun inside => outside d dMember (by
+    have low := inside.1
+    have high := inside.2
+    unfold inSpanNat
+    omega)
+  show memWriteU64 (memWriteU64 mem (s.dataPtr + 64) _) (d.dataPtr + 64) _ x = mem x
+  rw [memWriteU64_outside _ _ _ _ dstFits two, memWriteU64_outside _ _ _ _ srcFits one]
+
+theorem pays_in_joins {pid : Pubkey} {cpi : VerifyCpiHandler} {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
     (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysIn source mint vault authority) c)
     (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
@@ -1361,18 +1454,21 @@ theorem pays_in_joins {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     (sizeA : (c.acctOrEmpty authority).data.size ≤ 10485760)
     (notMs : (c.acctOrEmpty authority).data.size = 355 →
       (c.acctOrEmpty authority).owner ≠ splTokenProgId ∧ (c.acctOrEmpty authority).owner ≠ splToken2022ProgId) :
-    ∃ (mem' : UInt64 → UInt8) (c1 : Chain), defaultCpiHandler mem inv = (0, mem') ∧
+    ∃ (mem' : UInt64 → UInt8) (c1 : Chain), cpi mem inv = (0, mem') ∧
       TokenRan 153 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysIn source mint vault authority)
         c c1 ∧
       (∀ (i : Nat) (info : CpiAccountInfo), inv.infos[i]? = some info →
         memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen) ∧
       Answered mem' inv splTokenProgId (paysIn source mint vault authority) c c1 := by
-  obtain ⟨mem', accepted⟩ := pays_in_accepts presents hSV hSA hMA hVA facts
-  obtain ⟨c1, ran, rest⟩ := pays_in_agrees presents accepted hSV hSA hMA hVA facts plain sizeA notMs
+  obtain ⟨mem', accepted, -⟩ := pays_in_accepts policy hSV hSA hMA hVA facts sizeA mem inv presents
+  have model := (policy.token_call presents.program (by rw [shows_op presents]; decide)).symm.trans accepted
+  obtain ⟨c1, ran, rest⟩ := pays_in_agrees presents model hSV hSA hMA hVA facts plain sizeA notMs
   exact ⟨mem', c1, accepted, ran, rest⟩
 
-theorem pays_in_is_call {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+theorem pays_in_is_call {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {source mint vault authority : Pubkey} {amt : UInt64} {dec : UInt8}
+    (policy : CpiPolicyNested pid cpi)
     (presents : Presents mem inv splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
       (paysIn source mint vault authority) c)
     (hSV : source ≠ vault) (hSA : source ≠ authority) (hMA : mint ≠ authority) (hVA : vault ≠ authority)
@@ -1385,10 +1481,10 @@ theorem pays_in_is_call {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chai
     ∃ c1 : Chain,
       TokenRan 153 (LeanSVM.Verify.CallRecord.transferCheckedData amt dec) (paysIn source mint vault authority)
         c c1 ∧
-      AfterCall defaultCpiHandler splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
+      AfterCall cpi splTokenProgId (LeanSVM.Verify.CallRecord.transferCheckedData amt dec)
         (paysIn source mint vault authority) c c1 := by
   obtain ⟨mem', c1, accepted, ran, -, answered⟩ :=
-    pays_in_joins presents hSV hSA hMA hVA facts plain sizeA notMs
+    pays_in_joins policy presents hSV hSA hMA hVA facts plain sizeA notMs
   exact ⟨c1, ran, mem, inv, mem', presents, accepted, fun key free => ran_untouched ran key free, answered⟩
 
 end Bytes.Agrees
