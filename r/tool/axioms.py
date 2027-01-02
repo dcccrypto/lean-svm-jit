@@ -23,8 +23,11 @@ for name in sys .argv [2 :]:
     and "._native.native_decide."in a ]
     other =[a for a in ax if a not in STD and a not in TABLE and a not in own ]
     nd =[TABLE [a ]for a in ax if a in TABLE ]
+    mem =[a for a in own if a .startswith (("Bytes.ReturnedWitness.","Bytes.ReturnedWitnessIn."))]
+    where =(f": {len (own )-len (mem )} in model/Witness.lean and model/CalleeWitness.lean (closed facts about their two chains), "
+    f"{len (mem )} in model/ReturnedWitness.lean (closed facts about the memory of a caller)")if mem else " in model/Witness.lean and model/CalleeWitness.lean (closed facts about their two chains)"
     print (f"  {name }: {len ([a for a in ax if a in STD ])} standard"+(f" + native_decide for {', '.join (nd )}'s instruction table"if nd else "")
-    +(f" + {len (own )} native_decide in model/Witness.lean, model/CalleeWitness.lean and model/ReturnedWitness.lean (closed facts about their two chains and the two memories of a caller)"if own else ""))
+    +(f" + {len (own )} native_decide{where }"if own else ""))
     if other :bad .append (f"{name }: {other }")
 if bad :
     print ("NOT ACCEPTED:","; ".join (bad ));sys .exit (1 )
