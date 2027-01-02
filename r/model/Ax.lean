@@ -1,6 +1,7 @@
 import Rule
 import RuleSelf
 import Join
+import JoinFour
 #print axioms Bytes.Rule.token_rule_on_mainnet
 #print axioms Bytes.Rule.token_rule_on_mainnet_of_invariant
 #print axioms Bytes.Rule.token_rule_all_accounts
@@ -18,3 +19,7 @@ import Join
 #print axioms Bytes.Join.serialized_pay
 #print axioms Bytes.Join.commit_pay
 #print axioms Bytes.Join.pay_specs
+#print axioms Bytes.JoinFour.four_accounts_join
+#print axioms Bytes.JoinFour.serialized_four
+#print axioms Bytes.JoinFour.commit_four
+#print axioms Bytes.JoinFour.four_specs

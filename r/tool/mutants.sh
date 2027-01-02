@@ -46,6 +46,17 @@ s/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt6
 s/(F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt)/(F : Frame m stk x10 fp) (hc : (217 : Int) ≤ cu.toInt)/
 s/    (sizeD : (c.acctOrEmpty kD).data.size = 165)$/    (sizeD : 165 ≤ (c.acctOrEmpty kD).data.size)/
 LIST
+run JoinFour.lean <<'LIST'
+s/^  \[⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kA, false⟩\]$/  [⟨kS, true⟩, ⟨kM, false⟩, ⟨kD, true⟩, ⟨kA, true⟩]/
+s/(hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD ≠ kA)/(hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD = kD)/
+s/(ix10 : 10 ≤ ix.size)/(ix10 : 9 ≤ ix.size)/
+s/(sizeA : (c.acctOrEmpty kA).data.size ≤ 10485760)/(sizeA : True)/
+s/(∃ d, view o = .ok 0 d ∧ ∀ sPost : SvmState,/(∃ d, view o = .ok 1 d ∧ ∀ sPost : SvmState,/
+s/            sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →/            True) →/
+s/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20936) eD)/      if k == kD then some (readChainAcctFromSlot sPost kD (ACC_MEM_LO + UInt64.ofNat 20944) eD)/
+s/(F : Frame m stk x10 fp) (hc : (153 : Int) ≤ cu.toInt)/(F : Frame m stk x10 fp) (hc : (152 : Int) ≤ cu.toInt)/
+s/  signed : rd .b1 inp 31441 ≠ 0 → pk inp 31448 ∈ signers/  signed : rd .b1 inp 31441 ≠ 0 → pk inp 16 ∈ signers/
+LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/
 s/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 16 ∈ signers)/    (signed : rd .b1 inp 9 ≠ 0 → pk inp 128 ∈ signers)/
