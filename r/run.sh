@@ -38,6 +38,8 @@ fi
 echo "== 2"
 python3 tool/lift.py build/token.so Transfer transfer 4291 lean 4307,4319,4333 | { grep -v "^  blk" || true; }
 python3 tool/lift.py build/token.so TransferChecked transfer_checked 254 lean 272,295,301,315 | { grep -v "^  blk" || true; }
+python3 tool/lift.py build/token.so TransferCheckedSelf transfer_checked_self 3883 lean "" \
+  b1@0=4,b8@0=4,b8@88=165,b1@10512=255,b8@10592=82,b1@20936=255,b8@21016=165,b1@31440=0,b1@31456=12 | { grep -v "^  blk" || true; }
 
 echo "== 3"
 build lean Bytes lake.log

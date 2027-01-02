@@ -42,3 +42,18 @@ def transfer_checked (**o ):
     dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =g ("w_d",1 )),
     dict (key =g ("auth",alice ),owner =g ("auth_owner",bytes (32 )),lamports =1 ,data =g ("auth_data",b""),signer =g ("signer",1 ))]
     return serialize (accs ,bytes ([12 ])+struct .pack ("<Q",g ("amt",300 ))+bytes ([g ("dec",6 )])+g ("ix_tail",b""),TOKEN )
+
+def transfer_checked_self (**o ):
+    pass 
+    g =o .get 
+    mint ,bob ,vault =k ("mint"),k ("bob"),k ("vault")
+    d =bytearray (tokacc (g ("mint_s",mint ),g ("owner_s",vault ),g ("amt_s",1000 ),g ("state_s",1 )))
+    d [72 :76 ]=bytes (g ("dtag",[0 ,0 ,0 ,0 ]));d [76 :108 ]=g ("delegate",bytes (32 ));d [121 :129 ]=struct .pack ("<Q",g ("delegated",0 ))
+    d [109 :113 ]=bytes (g ("ntag_s",[0 ,0 ,0 ,0 ]))
+    t =bytearray (tokacc (g ("mint_d",mint ),bob ,g ("amt_d",5 ),g ("state_d",1 )))
+    t [109 :113 ]=bytes (g ("ntag_d",[0 ,0 ,0 ,0 ]))
+    accs =[dict (key =g ("key_s",vault ),owner =g ("prog_s",TOKEN ),lamports =g ("lam_s",2039280 ),data =bytes (d ),writable =g ("w_s",1 ),signer =g ("signer",1 )),
+    dict (key =g ("mint_key",mint ),owner =g ("prog_m",TOKEN ),lamports =1461600 ,data =g ("mint_data",mintacc (decimals =g ("mint_dec",6 ),init =g ("mint_init",1 )))),
+    dict (key =k ("dst"),owner =g ("prog_d",TOKEN ),lamports =g ("lam_d",2039280 ),data =bytes (t ),writable =g ("w_d",1 )),
+    ("dup",0 )]
+    return serialize (accs ,bytes ([12 ])+struct .pack ("<Q",g ("amt",300 ))+bytes ([g ("dec",6 )])+g ("ix_tail",b""),TOKEN )

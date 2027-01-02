@@ -1,4 +1,5 @@
 import Bytes.Step
+import Bytes.Stack
 import Bytes.Elf
 import Bytes.TokenElf
 import Bytes.View
@@ -8,3 +9,4 @@ import Bytes.TransferChecked
 import Bytes.TransferCheckedSpec
 import Bytes.TransferCheckedFacts
 import Bytes.Check
+import Bytes.TransferCheckedSelf

@@ -1,6 +1,6 @@
 pass 
 import re ,struct ,copy 
-from gen import ALU ,JC ,LDW ,STW ,SXW ,INPUT ,lit ,sx ,num ,V ,insn_lean 
+from gen import ALU ,JC ,LDW ,STW ,SXW ,INPUT ,lit ,sx ,num ,V ,insn_lean ,fact_value ,sp_alu 
 from sym import Explorer ,Stop ,fold64 ,fold32 ,jcc ,s64 
 from sbpf0 import M64 
 
@@ -28,9 +28,10 @@ class B :
 
 
 class Blocks :
-    def __init__ (self ,elf_bytes ,forced ,nslots ,prefix ="blk",extra_cuts =()):
+    def __init__ (self ,elf_bytes ,forced ,nslots ,prefix ="blk",extra_cuts =(),facts =None ):
         self .raw ,self .forced ,self .nslots ,self .prefix =bytes (elf_bytes ),forced ,nslots ,prefix 
-        self .ex =Explorer (elf_bytes ,forced =forced ,max_leaves =100000 ).explore ()
+        self .facts =facts or {}
+        self .ex =Explorer (elf_bytes ,forced =forced ,max_leaves =100000 ,facts =self .facts ).explore ()
         self .elf =self .ex .elf 
         self .entry =self .elf .entry_pc 
         self .code ={}
@@ -46,6 +47,7 @@ class Blocks :
         if pc ==self .entry :
             reg =[V (f"x{i }")for i in range (11 )]
             reg [1 ]=V (lit (INPUT ),const =INPUT ,ptr =(0 ,None ))
+            reg [10 ]=V ("x10",sp =0 )
             return reg ,"inp",{}
         arr =self .ex .arr [pc ]
         reg =[]
@@ -53,7 +55,7 @@ class Blocks :
             terms ={a [1 ][i ].lean for a in arr }
             v =arr [0 ][1 ][i ]
             if i !=10 and len (terms )==1 and not GENERIC .search (v .lean ):reg .append (v )
-            else :reg .append (V (f"x{i }"))
+            else :reg .append (V (f"x{i }",sp =0 if i ==10 else None ))
         datas ={a [2 ]for a in arr }
         slots ={}
         for k in set .intersection (*[set (a [3 ])for a in arr ]):
@@ -92,6 +94,7 @@ class Blocks :
             if s .pc in self .cuts and not first :
                 q =self .gen (s .pc )
                 if q ["needsF"]:self .cur_needsF =True 
+                if q ["thmF"]:self .cur_thmF =True 
                 args =[s .reg [i ].lean for i in q ["generic"]]+[s .slots [k ].lean for k in q ["slotgeneric"]]
                 args +=[s .data ]if q ["data"]=="d"else []
                 return steps ,dict (kind ="call",pc =s .pc ,k =s .k ,args =args ,n =s .k +q ["n"],data =s .data ,m =s .m ,stk =s .stk ,
@@ -135,24 +138,33 @@ class Blocks :
         if op ==0x18 :
             R [dst ]=V (lit (raw_imm ),const =raw_imm )
             step ,npc =f"step_lddw {H } {tail }",pc +2 
-        elif cls ==1 and R [src ].lean =="x10":
-            k_ =-off 
+        elif cls ==1 and R [src ].sp is not None :
+            k_ =R [src ].sp -off 
             if LDW [op ]!=8 or k_ not in s .slots :raise Stop ("stack load")
             val =s .slots [k_ ]
-            step =f"step_ldx {H } (a := x10 + {lit (off &M64 )}) (v := {val .lean }) rfl ({s .slot_proof [k_ ]} {s .data }) {tail }"
+            a_term ,ha =self .stack_addr (s ,R [src ],off ,k_ )
+            step =(f"step_ldx {H } (a := {a_term }) (v := {val .lean }) rfl "
+            f"(load_stack {s .Lp } {s .Fp } {k_ } ({val .lean }) (by decide) {s .slot_proof [k_ ]} _ {ha } {s .data }) {tail }")
             R [dst ]=val 
+            self .cur_thmF =True 
             npc =pc +1 
-        elif cls ==3 and R [dst ].lean =="x10":
-            k_ =-off 
-            if SXW [op ]!=8 or not (8 <=k_ <=4096 )or (s .slots and list (s .slots )!=[k_ ]):raise Stop ("stack store")
+        elif cls ==3 and R [dst ].sp is not None :
+            k_ =R [dst ].sp -off 
+            if SXW [op ]!=8 or not (8 <=k_ <=4096 )or k_ %8 or any (j !=k_ and abs (j -k_ )<8 for j in s .slots ):
+                raise Stop ("stack store")
             X =R [src ]
             offn =f"fp - {k_ }"
-            step =(f"step_stx {H } (a := x10 + {lit (off &M64 )}) (x := {X .lean }) rfl rfl "
-            f"(store_stack {s .Lp } {s .Fp } {s .data } .b8 _ _ ({offn }) "
-            f"(addr_stack x10 fp {k_ } {s .Fp }.at_ (Frame.fp_le {s .Lp } {s .Fp }) (by have := {s .Fp }.lo; omega) (by decide)) "
+            a_term ,ha =self .stack_addr (s ,R [dst ],off ,k_ )
+            step =(f"step_stx {H } (a := {a_term }) (x := {X .lean }) rfl rfl "
+            f"(store_stack {s .Lp } {s .Fp } {s .data } .b8 _ _ ({offn }) {ha } "
             f"(by have h1 := {s .Fp }.lo; have h2 := {s .Fp }.hi; show {offn } + 8 ≤ ({s .stk }).size; omega)) {tail }")
-            s .slots ={k_ :X }
-            s .slot_proof ={k_ :f"(load_slot {s .Lp } {s .Fp } {k_ } ({X .lean }) (by decide))"}
+            for j in s .slots :
+                if j !=k_ :
+                    s .slot_proof [j ]=(f"(slot_keep {s .Fp } {j } {k_ } ({s .slots [j ].lean }) ({X .lean }) (by decide) (by decide) "
+                    f"(by decide) {s .slot_proof [j ]})")
+            s .slots [k_ ]=X 
+            s .slot_proof [k_ ]=f"(slot_new {s .Fp } {k_ } ({X .lean }) (by decide))"
+            self .cur_thmF =True 
             newS =f"(writeBytesLE {s .stk } ({offn }) .b8 ({X .lean }))"
             s .Lp ,s .Fp =f"({s .Lp }.write {s .Fp } ({offn }) .b8 ({X .lean }))",f"({s .Fp }.write ({offn }) .b8 ({X .lean }))"
             s .m ,s .stk =f"(withSt {s .m } {newS })",newS 
@@ -162,7 +174,10 @@ class Blocks :
             w =LDW [op ]
             addr ,offn ,ha ,hb =self .access (s ,R [src ],off ,w )
             val =V (f"rd .b{w } {s .data } ({offn })")
-            step =f"step_ldx {H } (a := {addr }) (v := {val .lean }) rfl (load_input_w {s .Lp } {s .data } .b{w } _ ({offn }) {ha } {hb }) {tail }"
+            ld =f"(load_input_w {s .Lp } {s .data } .b{w } _ ({offn }) {ha } {hb })"
+            fv =fact_value (self .facts ,val .lean )if s .data =="inp"else None 
+            if fv :val ,ld =fv [0 ],f"(Eq.trans {ld } (congrArg some {fv [1 ]}))"
+            step =f"step_ldx {H } (a := {addr }) (v := {val .lean }) rfl {ld } {tail }"
             R [dst ]=val 
             npc =pc +1 
         elif cls in (2 ,3 ):
@@ -211,9 +226,14 @@ class Blocks :
                 const =INPUT +ptr [0 ]
             if const is not None :
                 lean =lit (const )
+                if ptr is None and INPUT <=const <INPUT +2 **31 :ptr =(const -INPUT ,None )
             v =V (lean ,const =const ,ptr =ptr )
+            how ="(by rw [hv]; rfl)"
+            spv =sp_alu ("x10",name ,is64 ,a ,b ,s64 )
+            if spv =="out":raise Stop ("stack address out of the frame")
+            if spv :v ,how =spv [0 ],(spv [1 ]or how )
             lem =("step_alu64"if is64 else "step_alu32")+("Imm"if isimm else "Reg")
-            step =f"{lem } {H } (v := {v .lean }) (by rw [hv]; rfl) {tail }"
+            step =f"{lem } {H } (v := {v .lean }) {how } {tail }"
             R [dst ]=v 
             npc =pc +1 
         elif op ==0x05 :
@@ -264,13 +284,14 @@ class Blocks :
         info =dict (pc =pc ,generic =generic ,data =data ,n =None ,reg =reg ,slots =slots ,
         slotgeneric =[k for k in sorted (slots )if slots [k ].lean ==f"s{k }"])
         saved =getattr (self ,"cur_forced",None )
-        savedF =getattr (self ,"cur_needsF",False )
-        self .cur_forced ,self .cur_needsF =[],False 
+        savedF ,savedT =getattr (self ,"cur_needsF",False ),getattr (self ,"cur_thmF",False )
+        self .cur_forced ,self .cur_needsF ,self .cur_thmF =[],False ,bool (slots )
         s =B (pc ,reg ,data ,slots )
         info ["state0"]=s .state ()
         tree =self .walk (s )
         info ["tree"],info ["forced"],info ["needsF"]=tree ,self .cur_forced ,self .cur_needsF 
-        self .cur_forced ,self .cur_needsF =saved ,savedF 
+        info ["thmF"]=self .cur_thmF or self .cur_needsF 
+        self .cur_forced ,self .cur_needsF ,self .cur_thmF =saved ,savedF ,savedT 
         last =tree [1 ]
         info ["n"]=last ["n"]
         self .blk [pc ]=info 
@@ -318,10 +339,10 @@ class Blocks :
                 elif end ["data"]=="inp":hd =" rfl"
                 elif base =="d":hd =" (by simp only [size_writeBytesLE]; exact hd)"
                 else :hd =" (by simp only [size_writeBytesLE])"
-            fr =f" {end ['stk']} fp"if q ["needsF"]else ""
-            fp_ =f" {end ['Fp']}"if q ["needsF"]else ""
+            fr =f" {end ['stk']} fp"if q ["thmF"]else ""
+            fp_ =f" {end ['Fp']}"if q ["thmF"]else ""
             sl ="".join (f" {x }"for x in end ["slotp"])
-            out .append (f"{p }exact {self .name (end ['pc'])}_ok prog sys {end ['m']} inp {cu }{fr } {args } hv hN hcode {end ['Lp']}{fp_ } {hcq } hsz{self .symargs ()}{hd }{sl }")
+            out .append (f"{p }exact {self .name (end ['pc'])}_ok prog sys {end ['m']} inp {cu }{fr } {args } hv hN hcode {end ['Lp']}{fp_ } {hcq } hsz{self .symargs ()}{self .factargs ()}{hd }{sl }")
         else :
             out .append (f"{p }refine Reaches.split (fun {end ['hn']} => ?_) (fun {end ['hn']} => ?_)")
             for (st ,after ),sub in ((end ["tstep"],end ["T"]),(end ["fstep"],end ["F"])):
@@ -332,25 +353,38 @@ class Blocks :
     def symargs (self ):
         return "".join (f" hs{i } hr{i }"for i in range (len (self .syms )))
 
+    def factargs (self ):
+        return "".join (f" {hq }"for _ ,hq in self .facts .values ())
+
+    def stack_addr (self ,s ,base ,off ,k_ ):
+        pass 
+        bound =f"{s .Fp }.at_ (Frame.fp_le {s .Lp } {s .Fp }) (by have := {s .Fp }.lo; omega) (by decide)"
+        if base .sp ==0 :
+            return f"x10 + {lit (off &M64 )}",f"(addr_stack x10 fp {k_ } {bound })"
+        return (f"x10 + {lit (-base .sp )} + {lit (off &M64 )}",
+        f"(addr_stack2 x10 fp {k_ } ({lit (-base .sp )}) ({lit (off &M64 )}) (by decide) {bound })")
+
     def lean (self ,pc ):
         b =self .blk [pc ]
         xs =" ".join ([f"x{i }"for i in b ["generic"]]+[f"s{k }"for k in b ["slotgeneric"]])
         fr ="(stk : ByteArray) (fp : Nat) "if b ["needsF"]else ""
         params =fr +(f"({xs } : UInt64)"if xs else "")+(" (d : ByteArray)"if b ["data"]=="d"else "")
+        tparams =params if b ["needsF"]or not b ["thmF"]else "(stk : ByteArray) (fp : Nat) "+params 
         args =("stk fp "if b ["needsF"]else "")+xs +(" d"if b ["data"]=="d"else "")
         nm =self .name (pc )
         out =[f"def {nm } (m : GuestMem) (inp : ByteArray) (c : Int64) {params } : Out :=",self .expr (b ["tree"],2 ),""]
         hy =[f"(hv : prog.version = .v0) (hN : prog.numSlots = {self .nslots })",
         "(hcode : ∀ pc i, code pc = some i → prog.insns[pc]! = some i)",
-        "(L : Layout m inp)"+(" (F : Frame m stk x10 fp)"if b ["needsF"]else "")+f" (hc : ({b ['n']} : Int) ≤ c.toInt)",
+        "(L : Layout m inp)"+(" (F : Frame m stk x10 fp)"if b ["thmF"]else "")+f" (hc : ({b ['n']} : Int) ≤ c.toInt)",
         f"(hsz : {self .maxc } ≤ inp.size)"]
         for i ,(t ,mx )in enumerate (self .syms .items ()):
             hy .append (f"(hs{i } : ({t }).toNat + {mx } ≤ inp.size) (hr{i } : ({t }).toNat + {mx } < 2 ^ 32)")
+        for term ,(cst ,hq )in self .facts .items ():hy .append (f"({hq } : {term } = {lit (cst )})")
         if b ["data"]=="d":hy .append ("(hd : d.size = inp.size)")
         for k in sorted (b ["slots"]):
-            hy .append (f"(hsl{k } : ∀ d, (withIn m d).load .b8 (x10 + {lit ((-k )&M64 )}) = some ({b ['slots'][k ].lean }))")
+            hy .append (f"(hsl{k } : rd .b8 stk (fp - {k }) = ({b ['slots'][k ].lean }))")
         for hn ,st in b ["forced"]:hy .append (f"({hn } : {st })")
-        out .append (f"theorem {nm }_ok (prog : VerifiedProgram) (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64) {params }")
+        out .append (f"theorem {nm }_ok (prog : VerifiedProgram) (sys : SyscallHandler) (m : GuestMem) (inp : ByteArray) (c : Int64) {tparams }")
         out +=["    "+h for h in hy ]
         out .append (f"    : Reaches prog sys {b ['state0']}\n        ({nm } m inp c {args }) := by")
         out .append (f"  unfold {nm }")

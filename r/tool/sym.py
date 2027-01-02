@@ -1,6 +1,6 @@
 pass 
 import struct ,copy 
-from gen import ALU ,JC ,LDW ,STW ,SXW ,INPUT ,lit ,sx ,num ,V ,insn_lean 
+from gen import ALU ,JC ,LDW ,STW ,SXW ,INPUT ,lit ,sx ,num ,V ,insn_lean ,fact_value ,sp_alu 
 from sbpf0 import Elf ,M64 
 
 
@@ -51,6 +51,7 @@ class St :
         self .pc ,self .k =pc ,0 
         self .reg =[V (f"r{i }")for i in range (11 )]
         self .reg [1 ]=V (lit (INPUT ),const =INPUT ,ptr =(0 ,None ))
+        self .reg [10 ]=V ("r10",sp =0 )
         self .data ="inp"
         self .steps ,self .states ,self .hyps =[],[],[]
         self .known ={}
@@ -72,10 +73,11 @@ class St :
 
 
 class Explorer :
-    def __init__ (self ,elf_bytes ,forced =None ,max_steps =400 ,max_leaves =400 ):
+    def __init__ (self ,elf_bytes ,forced =None ,max_steps =400 ,max_leaves =400 ,facts =None ):
         self .raw =bytes (elf_bytes )
         self .elf =Elf (elf_bytes )
         self .forced =forced or {}
+        self .facts =facts or {}
         self .max_steps ,self .max_leaves =max_steps ,max_leaves 
         self .code ={}
         self .leaves =[]
@@ -141,18 +143,23 @@ class Explorer :
         if op ==0x18 :
             R [dst ]=V (lit (raw_imm ),const =raw_imm )
             step ,npc =f"step_lddw {H } {tail }",pc +2 
-        elif cls ==1 and R [src ].lean =="r10":
-            if LDW [op ]!=8 or -off not in s .slots :raise Stop ("stack load")
-            R [dst ]=s .slots [-off ]
+        elif cls ==1 and R [src ].sp is not None :
+            k_ =R [src ].sp -off 
+            if LDW [op ]!=8 or k_ not in s .slots :raise Stop ("stack load")
+            R [dst ]=s .slots [k_ ]
             step ,npc ="stack",pc +1 
-        elif cls ==3 and R [dst ].lean =="r10":
-            if SXW [op ]!=8 or not (8 <=-off <=4096 )or (s .slots and list (s .slots )!=[-off ]):raise Stop ("stack store")
-            s .slots ={-off :R [src ]}
+        elif cls ==3 and R [dst ].sp is not None :
+            k_ =R [dst ].sp -off 
+            if SXW [op ]!=8 or not (8 <=k_ <=4096 )or k_ %8 or any (j !=k_ and abs (j -k_ )<8 for j in s .slots ):
+                raise Stop ("stack store")
+            s .slots [k_ ]=R [src ]
             step ,npc ="stack",pc +1 
         elif cls ==1 :
             w =LDW [op ]
             addr ,offn ,ha ,hb =self .access (s ,R [src ],off ,w )
             val =V (f"rd .b{w } {s .data } ({offn })")
+            fv =fact_value (self .facts ,val .lean )if s .data =="inp"else None 
+            if fv :val =fv [0 ]
             step =(f"step_ldx {H } (a := {addr }) (v := {val .lean }) rfl ({self .mem_lemma (s ,'load',w )} _ ({offn }) {ha } {hb }) {tail }")
             R [dst ]=val 
             npc =pc +1 
@@ -206,7 +213,11 @@ class Explorer :
                 if ptr [0 ]<0 :raise Stop ("address below the input")
             if const is not None :
                 lean =lit (const )
+                if ptr is None and INPUT <=const <INPUT +2 **31 :ptr =(const -INPUT ,None )
             v =V (lean ,const =const ,ptr =ptr )
+            spv =sp_alu ("r10",name ,is64 ,a ,b ,s64 )
+            if spv =="out":raise Stop ("stack address out of the frame")
+            if spv :v =spv [0 ]
             lem =("step_alu64"if is64 else "step_alu32")+("Imm"if isimm else "Reg")
             step =f"{lem } {H } (v := {v .lean }) (by rw [hv]; rfl) {tail }"
             R [dst ]=v 

@@ -28,8 +28,28 @@ def num (i ):
 
 class V :
     pass 
-    def __init__ (self ,lean ,const =None ,ptr =None ):
-        self .lean ,self .const ,self .ptr =lean ,const ,ptr 
+    def __init__ (self ,lean ,const =None ,ptr =None ,sp =None ):
+        self .lean ,self .const ,self .ptr ,self .sp =lean ,const ,ptr ,sp 
+
+
+def fact_value (facts ,term ):
+    pass 
+    if term not in facts :return None 
+    cst ,hq =facts [term ]
+    return V (lit (cst ),const =cst ,ptr =(cst -INPUT ,None )if INPUT <=cst <INPUT +2 **31 else None ),hq 
+
+
+def sp_alu (X10 ,name ,is64 ,a ,b ,s64 ):
+    pass 
+    if not is64 :return None 
+    if name =="mov"and b .sp is not None :return V (b .lean ,sp =b .sp ),None 
+    if name =="add"and a .sp is not None and b .const is not None :
+        sp =a .sp -s64 (b .const )
+        if not (8 <=sp <=4096 ):return "out"
+        v =V (f"{X10 } + {lit (-sp )}",sp =sp )
+        if a .sp ==0 :return v ,None 
+        return v ,f"(by rw [hv]; exact congrArg some (sp_add {X10 } ({lit (-a .sp )}) ({b .lean }) ({lit (-sp )}) (by decide)))"
+    return None 
 
 
 def insn_lean (raw ,text_off ,pc ):
