@@ -4,7 +4,7 @@ import Works
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.TransferChecked Bytes.Rule Bytes.Join Bytes.JoinFour Bytes.Works
 open LeanSVM (ACC_MEM_LO SvmState)
 open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead byteArrayReadU32 byteArrayReadU64 byteArrayReadPubkey
-  splTokenProgId splToken2022ProgId Chain commitIx readChainAcctFromSlot)
+  splTokenProgId splToken2022ProgId Chain commitIx readChainAcctFromSlot Transferred)
 open LeanSVM.Verify.ConstructiveChainAuto (SplTransferFacts)
 
 namespace Bytes.WorksFour
@@ -383,5 +383,34 @@ theorem four_accounts_works (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (
     paid_of_region c kS kM kD kA wM wA signers amt (padOf (c.acctOrEmpty kA).data.size + 41816 + ix.size)
       (fourRegion c kS kM kD kA wM wA signers ix) d (by omega) hSM hSD hMD hSA hMA hDA S facts.mintSize sizeA
       facts.debit facts.credit P1 P2 P3 sPost hpost⟩
+
+theorem four_accounts_transferred (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : ByteArray) (fp : Nat)
+    (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
+    (c : Chain) (kS kM kD kA : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray)
+    (amt : UInt64) (dec : UInt8)
+    (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD) (hSA : kS ≠ kA) (hMA : kM ≠ kA) (hDA : kD ≠ kA)
+    (facts : SplTransferFacts (c.acctOrEmpty kS) (c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kA amt dec)
+    (tag01 : (c.acctOrEmpty kS).splDelegateOpt = 0 ∨ (c.acctOrEmpty kS).splDelegateOpt = 1)
+    (hsig : kA ∈ signers)
+    (sizeA : (c.acctOrEmpty kA).data.size ≤ 10485760)
+    (notMs : (c.acctOrEmpty kA).data.size = 355 →
+      (c.acctOrEmpty kA).owner ≠ splTokenProgId ∧ (c.acctOrEmpty kA).owner ≠ splToken2022ProgId)
+    (ixSize : ix.size = 10) (ixTag : byteArrayRead ix 0 = 12) (ixAmt : byteArrayReadU64 ix 1 = amt)
+    (ixDec : byteArrayRead ix 9 = dec)
+    (L : Layout m (fourRegion c kS kM kD kA wM wA signers ix)) (F : Frame m stk x10 fp)
+    (hc : (153 : Int) ≤ cu.toInt) :
+    ∃ prog o d, load elf = .ok prog ∧ prog.entryPc = 225 ∧
+      Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 cu #[] m) o ∧
+      view o = .ok 0 d ∧
+      ∀ sPost : SvmState,
+        (∀ i, i < padOf (c.acctOrEmpty kA).data.size + 41816 + ix.size →
+          sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →
+        Transferred c (commitIx c (fourMetas kS kM kD kA wM wA) signers sPost) kM kS kD kA amt := by
+  obtain ⟨prog, o, d, hl, he, hr, hv, hp⟩ :=
+    four_accounts_works sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c kS kM kD kA wM wA signers ix amt dec
+      hSM hSD hMD hSA hMA hDA facts tag01 hsig sizeA notMs ixSize ixTag ixAmt ixDec L F hc
+  refine ⟨prog, o, d, hl, he, hr, hv, fun sPost hpost => ?_⟩
+  have P := hp sPost hpost
+  exact transferred_of facts P.src P.debit P.dst P.credit
 
 end Bytes.WorksFour

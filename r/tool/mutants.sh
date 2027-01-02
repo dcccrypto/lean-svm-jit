@@ -82,6 +82,8 @@ s/  debit : (c'.acctOrEmpty kS).splAmount.toNat + amt.toNat = (c.acctOrEmpty kS)
 s/^    (credit : (c.acctOrEmpty kD).splAmount.toNat + amt.toNat < 2 ^ 64)$/    (credit : True)/
 s/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kS amt dec)/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kD amt dec)/
 s/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → c'.accts k = c.accts k/  others : ∀ k, k ≠ kM → k ≠ kD → c'.accts k = c.accts k/
+s/^        Transferred c (commitIx c (payMetas kS kM kD wM wA) signers sPost) kM kS kD kS amt := by$/        Transferred c (commitIx c (payMetas kS kM kD wM wA) signers sPost) kM kS kD kD amt := by/
+s/^    (hlo : lo ≤ 64) (hhi : 72 ≤ hi) : OnlyBytes lo hi a a' := by$/    (hlo : lo ≤ 64) (hhi : 71 ≤ hi) : OnlyBytes lo hi a a' := by/
 LIST
 run WorksFour.lean <<'LIST'
 s/^    (hsig : kA ∈ signers)$/    (hsig : True)/
@@ -89,6 +91,7 @@ s/^    (notMs : (c.acctOrEmpty kA).data.size = 355 →$/    (notMs : (c.acctOrEm
 s/^      view o = .ok 0 d ∧$/      view o = .ok 1 d ∧/
 s/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kA amt dec)/(c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kS amt dec)/
 s/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → k ≠ kA → c'.accts k = c.accts k/  others : ∀ k, k ≠ kS → k ≠ kM → k ≠ kD → c'.accts k = c.accts k/
+s/^        Transferred c (commitIx c (fourMetas kS kM kD kA wM wA) signers sPost) kM kS kD kA amt := by$/        Transferred c (commitIx c (fourMetas kS kM kD kA wM wA) signers sPost) kM kD kS kA amt := by/
 LIST
 run RuleSelf.lean <<'LIST'
 s/(∃ d, viewS o = .ok 0 d ∧/(∃ d, viewS o = .ok 1 d ∧/

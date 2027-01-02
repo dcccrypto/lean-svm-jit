@@ -80,7 +80,8 @@ if [ "${1:-}" != "--no-model" ]; then
     Bytes.Join.serialized_pay_both Bytes.Works.pay_out_works Bytes.Works.region_accepts Bytes.Works.paid_of_region \
     Bytes.Witness.pay_out_works_witness \
     Bytes.JoinFour.serialized_four_both Bytes.WorksFour.four_accounts_works Bytes.WorksFour.region_accepts \
-    Bytes.WorksFour.paid_of_region Bytes.Witness.four_accounts_works_witness | tee build/axioms-model.txt
+    Bytes.WorksFour.paid_of_region Bytes.Witness.four_accounts_works_witness \
+    Bytes.Works.transferred_of Bytes.Works.pay_out_transferred Bytes.WorksFour.four_accounts_transferred | tee build/axioms-model.txt
   echo "--"
   (cd lean && lake env lean Test3.lean)
   (cd model && lake env lean JoinTest.lean && lake env lean JoinFourTest.lean) | tee build/join.txt

@@ -44,3 +44,6 @@ import WorksFour
 #print axioms Bytes.WorksFour.region_accepts
 #print axioms Bytes.WorksFour.paid_of_region
 #print axioms Bytes.Witness.four_accounts_works_witness
+#print axioms Bytes.Works.transferred_of
+#print axioms Bytes.Works.pay_out_transferred
+#print axioms Bytes.WorksFour.four_accounts_transferred

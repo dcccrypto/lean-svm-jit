@@ -1,10 +1,11 @@
 import Join
 import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.TokenWords
 
 open LeanSvmJit.Sbpf Bytes Bytes.Token Bytes.Move Bytes.TransferCheckedSelf Bytes.Rule Bytes.Join
 open LeanSVM (ACC_MEM_LO SvmState)
 open LeanSVM.Verify (ChainAcct Pubkey byteArrayRead byteArrayReadU32 byteArrayReadU64 byteArrayReadPubkey
-  splTokenProgId Chain commitIx readChainAcctFromSlot)
+  splTokenProgId Chain commitIx readChainAcctFromSlot Transferred OnlyBytes OnlyBalance IsTokenAccount)
 open LeanSVM.Verify.ConstructiveChainAuto (SplTransferFacts)
 
 namespace Bytes.Works
@@ -369,5 +370,69 @@ theorem pay_out_works (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : 
   exact ⟨p, o, d, hp, he, hr, hv.trans (hspec.trans hfin), fun sPost hpost =>
     paid_of_region c kS kM kD wM wA signers amt (31488 + ix.size) (payRegion c kS kM kD wM wA signers ix) d
       (by omega) hSM hSD hMD S facts.mintSize facts.debit facts.credit P1 P2 P3 sPost hpost⟩
+
+theorem only_bytes {a a' : ChainAcct} (h : AmountOnly a a') (hs : a.data.size = 165) (lo hi : Nat)
+    (hlo : lo ≤ 64) (hhi : 72 ≤ hi) : OnlyBytes lo hi a a' := by
+  unfold OnlyBytes
+  refine ⟨h.owner, h.size, fun _ => h.lamports, fun i hi' => ?_⟩
+  by_cases h165 : i < 165
+  · refine h.rest i h165 ?_
+    rcases hi' with q | q
+    · exact Or.inl (Nat.lt_of_lt_of_le q hlo)
+    · exact Or.inr (Nat.le_trans hhi q)
+  · have h1 : ¬ i < a'.data.size := by
+      rw [h.size, hs]
+      exact h165
+    have h2 : ¬ i < a.data.size := by
+      rw [hs]
+      exact h165
+    unfold byteArrayRead
+    rw [dif_neg h1, dif_neg h2]
+
+theorem transferred_of {c c' : Chain} {kS kM kD kA : Pubkey} {amt : UInt64} {dec : UInt8}
+    (facts : SplTransferFacts (c.acctOrEmpty kS) (c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kA amt dec)
+    (src : AmountOnly (c.acctOrEmpty kS) (c'.acctOrEmpty kS))
+    (debit : (c'.acctOrEmpty kS).splAmount.toNat + amt.toNat = (c.acctOrEmpty kS).splAmount.toNat)
+    (dst : AmountOnly (c.acctOrEmpty kD) (c'.acctOrEmpty kD))
+    (credit : (c'.acctOrEmpty kD).splAmount.toNat = (c.acctOrEmpty kD).splAmount.toNat + amt.toNat) :
+    Transferred c c' kM kS kD kA amt where
+  source := by
+    unfold IsTokenAccount
+    exact ⟨facts.srcOwner, facts.srcSize, facts.srcMint⟩
+  destination := by
+    unfold IsTokenAccount
+    exact ⟨facts.dstOwner, facts.dstSize, facts.dstMint⟩
+  allowed := Or.inl facts.srcAuthority
+  left := debit
+  arrived := credit
+  sourceBytes := only_bytes src facts.srcSize 64 129 (Nat.le_refl 64) (by decide)
+  sourceByOwner := fun _ => only_bytes src facts.srcSize 64 72 (Nat.le_refl 64) (Nat.le_refl 72)
+  destinationBytes := only_bytes dst facts.dstSize 64 72 (Nat.le_refl 64) (Nat.le_refl 72)
+  wrapped := fun h => absurd facts.srcNative h
+  unwrapped := fun _ => dst.lamports
+
+theorem pay_out_transferred (sys : SyscallHandler) (m : GuestMem) (cu : Int64) (stk : ByteArray) (fp : Nat)
+    (x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 : UInt64)
+    (c : Chain) (kS kM kD : Pubkey) (wM wA : Bool) (signers : List Pubkey) (ix : ByteArray)
+    (amt : UInt64) (dec : UInt8)
+    (hSM : kS ≠ kM) (hSD : kS ≠ kD) (hMD : kM ≠ kD)
+    (facts : SplTransferFacts (c.acctOrEmpty kS) (c.acctOrEmpty kM) (c.acctOrEmpty kD) kM kS amt dec)
+    (tag01 : (c.acctOrEmpty kS).splDelegateOpt = 0 ∨ (c.acctOrEmpty kS).splDelegateOpt = 1)
+    (hsig : kS ∈ signers)
+    (ixSize : ix.size = 10) (ixTag : byteArrayRead ix 0 = 12) (ixAmt : byteArrayReadU64 ix 1 = amt)
+    (ixDec : byteArrayRead ix 9 = dec)
+    (L : Layout m (payRegion c kS kM kD wM wA signers ix)) (F : Frame m stk x10 fp) (hc : (218 : Int) ≤ cu.toInt) :
+    ∃ prog o d, load elf = .ok prog ∧ prog.entryPc = 225 ∧
+      Reaches prog sys (mkSt x0 0x400000000 x2 x3 x4 x5 x6 x7 x8 x9 x10 225 cu #[] m) o ∧
+      viewS o = .ok 0 d ∧
+      ∀ sPost : SvmState,
+        (∀ i, i < 31488 + ix.size → sPost.mem (ACC_MEM_LO + UInt64.ofNat i) = d.get! i) →
+        Transferred c (commitIx c (payMetas kS kM kD wM wA) signers sPost) kM kS kD kS amt := by
+  obtain ⟨prog, o, d, hl, he, hr, hv, hp⟩ :=
+    pay_out_works sys m cu stk fp x0 x2 x3 x4 x5 x6 x7 x8 x9 x10 c kS kM kD wM wA signers ix amt dec
+      hSM hSD hMD facts tag01 hsig ixSize ixTag ixAmt ixDec L F hc
+  refine ⟨prog, o, d, hl, he, hr, hv, fun sPost hpost => ?_⟩
+  have P := hp sPost hpost
+  exact transferred_of facts P.src P.debit P.dst P.credit
 
 end Bytes.Works
